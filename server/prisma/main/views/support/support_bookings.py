@@ -46,6 +46,7 @@ from main.views.fleet import perform_bulk_order_cancellation, perform_bulk_order
 from main.views.payment import assign_detailers_to_booking
 from main.views.support.support_permission_access import SupportPermissionAccess
 from main.services.guest import guest_booking_support_fields, support_resend_guest_portal_email
+from main.utils.gcs_media import signed_gcs_read_url
 
 logger = logging.getLogger(__name__)
 
@@ -373,6 +374,9 @@ def _booking_images(booking: BookedAppointment) -> dict:
     """
     Group job images into before/after × interior/exterior buckets for the support app.
 
+    ``image_url`` is a freshly signed GCS GET URL. Stored rows keep an unsigned
+    or expired link; the ops UI loads that field directly in the browser.
+
     Returns:
         Dict keyed ``{before|after}_images_{interior|exterior}`` → list of image metadata.
     """
@@ -393,7 +397,7 @@ def _booking_images(booking: BookedAppointment) -> dict:
         groups[key].append(
             {
                 "id": numeric_id,
-                "image_url": img.image_url,
+                "image_url": signed_gcs_read_url(img.image_url),
                 "created_at": img.created_at.isoformat() if img.created_at else "",
             }
         )

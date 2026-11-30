@@ -25,6 +25,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+      
 
   client_staging_server:
     container_name: client_staging_server

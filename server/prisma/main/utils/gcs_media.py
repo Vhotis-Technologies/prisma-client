@@ -8,6 +8,7 @@ with the Django service-account credentials instead.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Optional, Tuple
 from urllib.parse import unquote, urlparse
 
@@ -17,6 +18,7 @@ from django.conf import settings
 logger = logging.getLogger(__name__)
 
 IMAGE_FETCH_TIMEOUT = 10  # seconds
+SIGNED_READ_URL_HOURS = 12
 
 
 def parse_gcs_object_ref(url: str) -> Optional[Tuple[str, str]]:
@@ -103,6 +105,59 @@ def download_gcs_object(bucket_name: str, object_name: str) -> bytes:
     client = storage.Client(credentials=credentials, project=getattr(credentials, "project_id", None))
     blob = client.bucket(bucket_name).blob(object_name)
     return blob.download_as_bytes()
+
+
+def signed_gcs_read_url(url: str, *, hours: int = SIGNED_READ_URL_HOURS) -> str:
+    """
+    Return a fresh V4 signed GET URL for a stored GCS object.
+
+    Support tooling puts ``image_url`` in an ``<img>`` tag, so it cannot call
+    the authenticated image proxy. Signing at read time replaces an expired
+    signature already stored on the row. Non-GCS values, and any signing
+    failure, are returned unchanged.
+
+    Args:
+        url: Stored image URL or object path.
+        hours: Signature lifetime. GCS V4 allows at most 7 days.
+
+    Returns:
+        Signed HTTPS URL, or ``url`` when signing does not apply.
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return raw
+
+    gcs_ref = parse_gcs_object_ref(raw)
+    if gcs_ref is None:
+        return raw
+
+    credentials = _gcs_credentials()
+    if credentials is None:
+        return raw
+
+    bucket_name, object_name = gcs_ref
+    lifetime = max(1, min(int(hours), 24 * 7))
+    try:
+        from google.cloud import storage
+
+        client = storage.Client(
+            credentials=credentials,
+            project=getattr(credentials, "project_id", None),
+        )
+        blob = client.bucket(bucket_name).blob(object_name)
+        return blob.generate_signed_url(
+            version="v4",
+            expiration=timedelta(hours=lifetime),
+            method="GET",
+        )
+    except Exception as exc:
+        logger.warning(
+            "Could not sign gs://%s/%s (%s); returning stored URL",
+            bucket_name,
+            object_name,
+            exc,
+        )
+        return raw
 
 
 def fetch_image_bytes(url: str) -> bytes:
