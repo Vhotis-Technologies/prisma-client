@@ -304,6 +304,18 @@ class HealthAndRedisTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content.decode(), "ok")
 
+    def test_health_endpoint_accepts_loopback_host(self):
+        """Docker healthchecks send Host: 127.0.0.1 — must not 400 DisallowedHost."""
+        from django.conf import settings
+
+        client = APIClient()
+        # Even with a tight public hostname list, loopback stays allowed for probes.
+        with self.settings(ALLOWED_HOSTS=["client.prismavalet.com", "127.0.0.1", "localhost"]):
+            response = client.get("/health", HTTP_HOST="127.0.0.1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content.decode(), "ok")
+        self.assertIn("127.0.0.1", settings.ALLOWED_HOSTS)
+
     def test_build_redis_url_with_password(self):
         url = build_redis_url("prisma_redis", 6379, 0, password="s3cret")
         self.assertEqual(url, "redis://:s3cret@prisma_redis:6379/0")

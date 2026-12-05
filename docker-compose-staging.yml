@@ -55,18 +55,21 @@ services:
     networks:
       - prisma_shared_net
     logging: *json-logging
+    # Python urllib (image has no curl). 127.0.0.1 is always in ALLOWED_HOSTS for this probe.
     healthcheck:
       test:
         [
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).read()",
         ]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
 
+  # No HTTP healthcheck: worker has no :8000 listener.
   client_staging_celery_worker:
     build:
       context: ./server
@@ -92,6 +95,7 @@ services:
       - prisma_shared_net
     logging: *json-logging
 
+  # No HTTP healthcheck: beat has no ASGI port.
   client_staging_celery_beat:
     build:
       context: ./server

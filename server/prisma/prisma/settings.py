@@ -214,6 +214,11 @@ def _build_allowed_hosts() -> list[str]:
     for h in hosts:
         add(h)
 
+    # Container healthchecks probe http://127.0.0.1:8000/health (Host: 127.0.0.1).
+    # Keep these even when ALLOWED_HOSTS is a tight production hostname list.
+    add('127.0.0.1')
+    add('localhost')
+
     # Rotating Ngrok tunnels: subdomain changes per session — allow any subdomain of these roots.
     if IS_STAGING:
         for suffix in ('.ngrok-free.app', '.ngrok.io', '.ngrok.app'):
