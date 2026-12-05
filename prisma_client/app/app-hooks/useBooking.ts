@@ -46,6 +46,11 @@ import { router } from "expo-router";
 import { ReturnBookingProps } from "../interfaces/OtherInterfaces";
 import useDashboard from "./useDashboard";
 import usePayment from "./usePayment";
+import {
+  resolveVatRateFraction,
+  resolveVatRatePercent,
+} from "@/constants/Pricing";
+
 type TimeslotsPayload = {
   slots?: Array<{
     is_available?: boolean;
@@ -129,8 +134,6 @@ const formatLocalDate = (date: Date): string => {
   return `${y}-${m}-${d}`;
 };
 
-const VAT_RATE = 0.135; // 13.5% VAT rate
-
 /**
  * Custom hook for managing the booking process state and logic.
  *
@@ -162,6 +165,7 @@ const useBooking = () => {
   const serviceTypes = serviceCatalog?.services;
   const suvSurchargePercent = serviceCatalog?.suvSurchargePercent;
   const suvRate = (suvSurchargePercent ?? 0) / 100;
+  const catalogVatRate = resolveVatRateFraction(serviceCatalog);
   const { data: valetTypes, isLoading: isLoadingValetTypes } =
     useFetchValetTypeQuery();
   const [bookAppointment, { isLoading: isLoadingBooking }] =
@@ -1512,8 +1516,11 @@ const useBooking = () => {
       const total = totalBeforeDiscounts - loyaltyDiscount - promotionDiscount;
 
       // Step 9: Extract VAT from total (since prices already include VAT)
-      // Formula: subtotal_ex_vat = total / (1 + VAT_RATE)
-      const subtotalExVat = total / (1 + VAT_RATE);
+      // Formula: subtotal_ex_vat = total / (1 + vatRate)
+      const vatRate = resolveVatRateFraction(
+        serverQuote ?? { vat_rate_percent: catalogVatRate * 100 },
+      );
+      const subtotalExVat = total / (1 + vatRate);
       const vat = total - subtotalExVat;
 
       return {
@@ -1534,6 +1541,8 @@ const useBooking = () => {
       user?.partner_referral_code,
       promotions,
       suvRate,
+      serverQuote,
+      catalogVatRate,
     ]
   );
 
@@ -2177,7 +2186,9 @@ const useBooking = () => {
         vat_amount: useWinnerVoucher
           ? preWinnerBreakdown.vat
           : priceBreakdown.vat,
-        vat_rate: VAT_RATE * 100, // Convert to percentage (13.5)
+        vat_rate: resolveVatRatePercent(
+          serverQuote ?? { vat_rate_percent: catalogVatRate * 100 },
+        ),
         addons: selectedAddons,
         start_time: selectedDate ? formatLocalTime(selectedDate) : "",
         duration: getEstimatedDuration(),

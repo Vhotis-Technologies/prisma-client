@@ -124,7 +124,14 @@ const createBookingApi = createApi({
      * }
      */
     fetchServiceType: builder.query<
-      { services: ServiceTypeProps[]; suvSurchargePercent: number },
+      {
+        services: ServiceTypeProps[];
+        suvSurchargePercent: number;
+        vatRatePercent: number;
+        travelSurchargeEur: number;
+        expressFeeEur: number;
+        businessHoursLabel: string;
+      },
       void
     >({
       query: () => ({
@@ -134,9 +141,17 @@ const createBookingApi = createApi({
       transformResponse: (raw: {
         services?: ServiceTypeProps[];
         suv_surcharge_percent?: number;
+        vat_rate_percent?: number;
+        travel_surcharge_eur?: number;
+        express_fee_eur?: number;
+        business_hours_label?: string;
       }) => ({
         services: raw?.services ?? [],
         suvSurchargePercent: Number(raw?.suv_surcharge_percent ?? 0),
+        vatRatePercent: Number(raw?.vat_rate_percent ?? 13.5),
+        travelSurchargeEur: Number(raw?.travel_surcharge_eur ?? 10),
+        expressFeeEur: Number(raw?.express_fee_eur ?? 30),
+        businessHoursLabel: raw?.business_hours_label || "9am-9pm",
       }),
     }),
     /**

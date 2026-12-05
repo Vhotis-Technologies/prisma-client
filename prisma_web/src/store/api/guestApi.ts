@@ -38,6 +38,10 @@ export type GuestCatalogResponse = {
   valets: ValetType[];
   add_ons: AddOn[];
   suv_surcharge_percent: number;
+  vat_rate_percent?: number;
+  travel_surcharge_eur?: number;
+  express_fee_eur?: number;
+  business_hours_label?: string;
 };
 
 /** Public service, valet, and add-on lists for guest checkout. No auth. */

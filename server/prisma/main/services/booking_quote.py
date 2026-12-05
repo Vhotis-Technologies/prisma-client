@@ -2,8 +2,8 @@
 Server-side booking price quote and complimentary Quick Sparkle validation.
 
 Mirrors client useBooking.calculateFinalPrice (VAT-inclusive line items, 13.5% VAT split,
-4+ addons discount, SUV surcharge from SuvSurcharge, express €30, travel surcharge €10
-for B2C 25-35km from Spire, loyalty/promotion % on pre-VAT-inclusive subtotal).
+4+ addons discount, SUV surcharge from SuvSurcharge, express fee from ``main.pricing``,
+travel surcharge for B2C 25-35km from Spire, loyalty/promotion % on pre-VAT-inclusive subtotal).
 """
 from __future__ import annotations
 
@@ -15,8 +15,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-# All bookings (B2C, guest, fleet/B2B). Display is not VAT-registered yet.
-VAT_RATE = Decimal("0.135")
+from main.pricing import EXPRESS_FEE_EUR, TRAVEL_SURCHARGE_EUR, VAT_RATE, VAT_RATE_PERCENT
 
 
 def suv_surcharge_percent() -> Decimal:
@@ -421,7 +420,7 @@ def compute_price_breakdown_parts(
         suv = Decimal("0")
     else:
         suv = money(sub * suv_surcharge_rate()) if is_suv else Decimal("0")
-    express_fee = Decimal("30") if is_express else Decimal("0")
+    express_fee = EXPRESS_FEE_EUR if is_express else Decimal("0")
     travel_surcharge = _travel_surcharge_for_location(user, latitude, longitude)
     total_before_discount = money(sub + suv + express_fee + travel_surcharge)
     loyalty_pct = _loyalty_discount_pct(user)
@@ -1015,7 +1014,9 @@ def quote_booking_for_user(
             "subscription": complimentary_lines["subscription"],
         },
         "partner_booking_offer": partner_offer,
-        "vat_rate_percent": float(VAT_RATE * 100),
+        "vat_rate_percent": float(VAT_RATE_PERCENT),
+        "travel_surcharge_eur": float(TRAVEL_SURCHARGE_EUR),
+        "express_fee_eur": float(EXPRESS_FEE_EUR),
         "subscription_coverage": {
             "plan_vehicle_category": plan_cat,
             "covers_vehicle": covers,
