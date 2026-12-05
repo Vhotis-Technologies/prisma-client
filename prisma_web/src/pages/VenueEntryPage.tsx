@@ -162,7 +162,10 @@ export default function VenueEntryPage() {
 
   async function onQuote(event: FormEvent) {
     event.preventDefault();
-    if (!dayId || !serviceName || !slot) return;
+    if (!dayId || !serviceName || !slot) {
+      setError("Choose a valet day, a time, and a service.");
+      return;
+    }
     setQuoting(true);
     setError(null);
     try {
@@ -176,11 +179,7 @@ export default function VenueEntryPage() {
       setQuote(response.data.data?.quote ?? null);
     } catch (err: unknown) {
       setQuote(null);
-      const message =
-        err && typeof err === "object" && "response" in err
-          ? (err as { response?: { data?: { error?: string } } }).response?.data?.error
-          : null;
-      setError(message || "Could not price this booking.");
+      setError(apiError(err, "Could not price this booking."));
     } finally {
       setQuoting(false);
     }
@@ -188,9 +187,15 @@ export default function VenueEntryPage() {
 
   function apiError(err: unknown, fallback: string) {
     if (axios.isAxiosError(err)) {
-      const message = err.response?.data?.error;
-      if (typeof message === "string" && message) return message;
+      const data = err.response?.data;
+      if (typeof data === "string" && data.trim()) return data;
+      if (data && typeof data === "object") {
+        const body = data as { error?: unknown; detail?: unknown };
+        if (typeof body.error === "string" && body.error.trim()) return body.error;
+        if (typeof body.detail === "string" && body.detail.trim()) return body.detail;
+      }
     }
+    if (err instanceof Error && err.message.trim()) return err.message;
     return fallback;
   }
 
@@ -225,7 +230,10 @@ export default function VenueEntryPage() {
 
   async function onPay(event: FormEvent) {
     event.preventDefault();
-    if (!dayId || !serviceName || !slot) return;
+    if (!dayId || !serviceName || !slot) {
+      setError("Choose a valet day, a time, and a service.");
+      return;
+    }
     setPaying(true);
     setError(null);
     setClientSecret(null);
@@ -297,7 +305,11 @@ export default function VenueEntryPage() {
           </button>
         </form>
 
-        {error ? <p className="form-error">{error}</p> : null}
+        {error ? (
+          <div className="banner banner-error" role="alert">
+            {error}
+          </div>
+        ) : null}
         {venue ? (
           <>
             <p className="lede">{venue.discountSummary}. No travel charge at this venue.</p>
@@ -307,6 +319,30 @@ export default function VenueEntryPage() {
             </p>
             {venue.valetDays.length === 0 ? <p>No open valet days yet.</p> : null}
             <form onSubmit={onQuote}>
+              <label className="field">
+                <span>Your name</span>
+                <input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" required />
+              </label>
+              <label className="field">
+                <span>Email</span>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  autoComplete="email"
+                  required
+                />
+              </label>
+              <label className="field">
+                <span>Phone</span>
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(event) => setPhone(event.target.value)}
+                  autoComplete="tel"
+                  required
+                />
+              </label>
               <label className="field">
                 <span>Valet day</span>
                 <select
@@ -330,7 +366,11 @@ export default function VenueEntryPage() {
                 <div>
                   <p className="field-label">Times</p>
                   {slotsLoading ? <p className="muted">Checking times…</p> : null}
-                  {slotsError ? <p className="form-error">{slotsError}</p> : null}
+                  {slotsError ? (
+                    <div className="banner banner-error" role="alert">
+                      {slotsError}
+                    </div>
+                  ) : null}
                   {!slotsLoading && !slotsError && timeSlots.length === 0 ? (
                     <p className="muted">No times left on this valet day.</p>
                   ) : null}
@@ -341,10 +381,11 @@ export default function VenueEntryPage() {
                           key={`${item.startTime}-${item.endTime}`}
                           type="button"
                           className={`slot-btn${slot === item.startTime ? " is-selected" : ""}`}
-                          onClick={() => {
-                            setSlot(item.startTime);
-                            setQuote(null);
-                          }}
+                            onClick={() => {
+                              setSlot(item.startTime);
+                              setQuote(null);
+                              setError(null);
+                            }}
                         >
                           {formatClock(item.startTime)}
                         </button>
@@ -379,6 +420,15 @@ export default function VenueEntryPage() {
             </form>
             {quote ? (
               <div>
+                <dl className="meta">
+                  <div>
+                    <dt>Contact</dt>
+                    <dd>
+                      {name} · {email}
+                      {phone ? ` · ${phone}` : ""}
+                    </dd>
+                  </div>
+                </dl>
                 <p>Service {formatMoney(quote.sticker_inc_vat)}</p>
                 {quote.suv_surcharge_inc_vat > 0 ? <p>Body type {formatMoney(quote.suv_surcharge_inc_vat)}</p> : null}
                 <p>
@@ -391,18 +441,6 @@ export default function VenueEntryPage() {
                 {slot ? <p>Slot {slot}. Leave the car parked. No keys needed.</p> : null}
                 {reference ? <p>Booked. Reference {reference}. A confirmation email is on the way.</p> : null}
                 <form onSubmit={onPay}>
-                  <label className="field">
-                    <span>Name</span>
-                    <input value={name} onChange={(event) => setName(event.target.value)} />
-                  </label>
-                  <label className="field">
-                    <span>Email</span>
-                    <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
-                  </label>
-                  <label className="field">
-                    <span>Phone</span>
-                    <input value={phone} onChange={(event) => setPhone(event.target.value)} />
-                  </label>
                   <label className="field">
                     <span>Make</span>
                     <input value={make} onChange={(event) => setMake(event.target.value)} />
@@ -427,6 +465,11 @@ export default function VenueEntryPage() {
                     <span>Voucher code</span>
                     <input value={voucherCode} onChange={(event) => setVoucherCode(event.target.value.toUpperCase())} />
                   </label>
+                  {error ? (
+                    <div className="banner banner-error" role="alert">
+                      {error}
+                    </div>
+                  ) : null}
                   <button type="submit" className="btn btn-primary" disabled={paying || !slot}>
                     {paying ? "Starting payment…" : "Pay"}
                   </button>

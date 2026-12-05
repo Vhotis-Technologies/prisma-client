@@ -129,6 +129,7 @@ def prepare_checkout(body: dict) -> dict:
         service_name=str(body.get("service_name") or ""),
         is_suv=bool(body.get("is_suv")),
         registration=vehicle["registration_number"],
+        slot=slot.strftime("%H:%M"),
     )
     try:
         day = ValetDay.objects.select_related("venue").get(pk=body.get("valet_day_id"), status=ValetDay.STATUS_OPEN)
