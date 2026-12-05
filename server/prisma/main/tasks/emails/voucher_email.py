@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from django.template.loader import render_to_string
 from django.utils import timezone
 
@@ -42,8 +43,8 @@ def _voucher_email_window_context(voucher) -> dict:
     return ctx
 
 
-@shared_task
-def send_winner_voucher_email(voucher_id: str):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_winner_voucher_email(self, voucher_id: str):
     """
     Email the assigned address with voucher code, credit, validity window, and rules.
 
@@ -84,11 +85,15 @@ def send_winner_voucher_email(voucher_id: str):
         graph_send_mail(subject, html_message, recipient)
         return f'Winner voucher email sent to {recipient}'
     except Exception as e:
-        return f'Failed to send winner voucher email: {e!s}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_winner_voucher_email",
+        )
 
 
-@shared_task
-def send_gift_voucher_email(voucher_id: str):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_gift_voucher_email(self, voucher_id: str):
     """
     Email gift recipient after Stripe payment confirms.
 
@@ -146,4 +151,8 @@ def send_gift_voucher_email(voucher_id: str):
         )
         return f"Gift voucher email sent to {recipient}"
     except Exception as e:
-        return f"Failed to send gift voucher email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_gift_voucher_email",
+        )

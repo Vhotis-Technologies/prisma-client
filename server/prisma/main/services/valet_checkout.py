@@ -6,6 +6,7 @@ a taken slot, or a closed day refunds the charge and does not create a booking.
 """
 from __future__ import annotations
 
+import logging
 import secrets
 import time
 import uuid
@@ -51,6 +52,12 @@ from main.services.winner_voucher import (
 )
 
 REFUND_CACHE_PREFIX = "valet_refund:"
+
+logger = logging.getLogger(__name__)
+
+
+def _money_to_cents(value) -> int:
+    return int(round(float(value) * 100))
 
 
 def refund_cache_key(payment_intent_id: str) -> str:
@@ -178,6 +185,21 @@ def prepare_checkout(body: dict) -> dict:
         "end_time": f"{end_min // 60:02d}:{end_min % 60:02d}:00",
     }
     cache.set(checkout_cache_key(checkout_id), snapshot, timeout=GUEST_CHECKOUT_TTL_SECONDS)
+    sticker_cents = _money_to_cents(quote.get("sticker_inc_vat", 0))
+    discount_cents = _money_to_cents(quote.get("venue_discount_inc_vat", 0))
+    vat_cents = _money_to_cents(quote.get("vat_amount", 0))
+    travel_cents = _money_to_cents(quote.get("travel_surcharge_inc_vat", 0))
+    total_cents = _money_to_cents(quote.get("total_inc_vat", 0))
+    logger.info(
+        "valet_checkout_pricing ref=%s subtotal_cents=%s discount_cents=%s vat_cents=%s travel_cents=%s total_cents=%s due_cents=%s",
+        reference,
+        sticker_cents,
+        discount_cents,
+        vat_cents,
+        travel_cents,
+        total_cents,
+        due_cents,
+    )
     return {
         "checkout_id": checkout_id,
         "booking_reference": reference,
@@ -369,10 +391,22 @@ def assign_valet_job_now(pending, booking) -> None:
     from main.views.payment import assign_detailers_to_booking, try_create_booking_on_detailer
 
     success, result = try_create_booking_on_detailer(pending)
+    detailer_id = (pending.detailer_booking_data or {}).get("detailer_id", "")
     if not success:
+        logger.warning(
+            "valet_assign_failed booking_ref=%s detailer_id=%s reason=%s",
+            pending.booking_reference,
+            detailer_id or "-",
+            str(result) or "unavailable",
+        )
         booking.status = "cancelled"
         booking.save(update_fields=["status"])
         raise ValetBookingError(str(result) or "That slot is no longer available.")
+    logger.info(
+        "valet_assign_ok booking_ref=%s detailer_id=%s",
+        pending.booking_reference,
+        detailer_id or "-",
+    )
     assign_detailers_to_booking(booking, result if isinstance(result, list) else [])
     notify_client_booking_confirmed(booking)
     pending.delete()
@@ -406,7 +440,19 @@ def respond_to_valet_payment(payment_intent, metadata):
     checkout_id = (metadata.get("valet_checkout_id") or "").strip()
     booking_reference = (metadata.get("booking_reference") or "").strip()
     payment_intent_id = payment_intent.get("id")
+    logger.info(
+        "valet_payment_webhook payment_intent_id=%s checkout_id=%s booking_ref=%s",
+        payment_intent_id or "-",
+        checkout_id or "-",
+        booking_reference or "-",
+    )
     if not checkout_id or not booking_reference or not payment_intent_id:
+        logger.warning(
+            "valet_payment_webhook_incomplete payment_intent_id=%s checkout_id=%s booking_ref=%s",
+            payment_intent_id or "-",
+            checkout_id or "-",
+            booking_reference or "-",
+        )
         return Response({"error": "Valet checkout metadata is incomplete"}, status=status.HTTP_400_BAD_REQUEST)
 
     existing = PaymentTransaction.objects.filter(
@@ -422,6 +468,11 @@ def respond_to_valet_payment(payment_intent, metadata):
                 booking_id=str(existing.booking_id),
                 request_id=new_request_id(),
             )
+        logger.info(
+            "valet_payment_webhook_idempotent payment_intent_id=%s booking_ref=%s",
+            payment_intent_id,
+            booking_reference,
+        )
         return Response({"status": "booking already created"}, status=status.HTTP_200_OK)
 
     snapshot = load_checkout(checkout_id)
@@ -430,14 +481,33 @@ def respond_to_valet_payment(payment_intent, metadata):
             return Response({"status": "booking already created"}, status=status.HTTP_200_OK)
         if cache.get(refund_cache_key(payment_intent_id)):
             return Response({"status": "valet checkout refunded"}, status=status.HTTP_200_OK)
+        logger.warning(
+            "valet_payment_checkout_expired payment_intent_id=%s checkout_id=%s booking_ref=%s",
+            payment_intent_id,
+            checkout_id,
+            booking_reference,
+        )
         return Response({"error": "Valet checkout expired"}, status=status.HTTP_400_BAD_REQUEST)
 
     charged = int(payment_intent.get("amount") or 0)
     if abs(charged - int(snapshot.get("due_cents") or 0)) > 2:
+        logger.warning(
+            "valet_payment_amount_mismatch payment_intent_id=%s checkout_id=%s booking_ref=%s charged=%s due=%s",
+            payment_intent_id,
+            checkout_id,
+            booking_reference,
+            charged,
+            snapshot.get("due_cents"),
+        )
         if not try_refund_payment_intent(payment_intent_id, booking_reference, "valet_amount_mismatch"):
             return Response({"error": "Refund failed"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         mark_refunded(payment_intent_id, "The price changed. Your payment has been refunded.")
         drop_checkout(checkout_id)
+        logger.info(
+            "valet_payment_refunded reason=amount_mismatch payment_intent_id=%s booking_ref=%s",
+            payment_intent_id,
+            booking_reference,
+        )
         return Response({"status": "valet checkout refunded"}, status=status.HTTP_200_OK)
 
     try:
@@ -447,12 +517,29 @@ def respond_to_valet_payment(payment_intent, metadata):
             return Response({"error": str(exc)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         mark_refunded(payment_intent_id, str(exc))
         drop_checkout(checkout_id)
+        logger.info(
+            "valet_payment_refunded reason=%s payment_intent_id=%s booking_ref=%s",
+            type(exc).__name__,
+            payment_intent_id,
+            booking_reference,
+        )
         return Response({"status": "valet checkout refunded"}, status=status.HTTP_200_OK)
     except IntegrityError:
         drop_checkout(checkout_id)
+        logger.info(
+            "valet_payment_webhook_idempotent reason=IntegrityError payment_intent_id=%s booking_ref=%s",
+            payment_intent_id,
+            booking_reference,
+        )
         return Response({"status": "booking already created"}, status=status.HTTP_200_OK)
 
     drop_checkout(checkout_id)
+    logger.info(
+        "valet_booking_created booking_ref=%s payment_intent_id=%s amount_cents=%s",
+        booking_reference,
+        payment_intent_id,
+        charged,
+    )
     fulfill_paid_booking_on_detailer.delay(
         str(pending.id),
         payment_intent_id,

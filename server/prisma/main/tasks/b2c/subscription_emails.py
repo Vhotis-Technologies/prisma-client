@@ -5,6 +5,7 @@ Triggered from Stripe webhooks (payment.py), optional API paths, and Celery Beat
 """
 
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from django.template.loader import render_to_string
 from django.utils.dateparse import parse_datetime
 from django.utils import timezone as dj_timezone
@@ -15,11 +16,11 @@ from main.utils.graph_mail import send_mail as graph_send_mail
 _B2C_EMAIL_TASK = 'main.tasks.emails.b2c_subscription_emails.{}'
 
 
-@shared_task(
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, 
     name=_B2C_EMAIL_TASK.format('send_b2c_subscription_payment_confirmation_email'),
 )
-def send_b2c_subscription_payment_confirmation_email(
-    user_email,
+def send_b2c_subscription_payment_confirmation_email(self,
+        user_email,
     user_name,
     plan_name,
     amount_paid,
@@ -70,12 +71,16 @@ def send_b2c_subscription_payment_confirmation_email(
         graph_send_mail(subject, html_message, user_email)
         return f'B2C subscription confirmation sent to {user_email}'
     except Exception as e:
-        return f'Failed B2C subscription confirmation email: {e}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_b2c_subscription_payment_confirmation_email",
+        )
 
 
-@shared_task(name=_B2C_EMAIL_TASK.format('send_b2c_subscription_payment_due_reminder_email'))
-def send_b2c_subscription_payment_due_reminder_email(
-    user_email,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name=_B2C_EMAIL_TASK.format('send_b2c_subscription_payment_due_reminder_email'))
+def send_b2c_subscription_payment_due_reminder_email(self,
+        user_email,
     user_name,
     plan_name,
     renewal_date_display,
@@ -115,12 +120,16 @@ def send_b2c_subscription_payment_due_reminder_email(
         graph_send_mail(subject, html_message, user_email)
         return f'B2C payment due reminder sent to {user_email}'
     except Exception as e:
-        return f'Failed B2C payment due email: {e}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_b2c_subscription_payment_due_reminder_email",
+        )
 
 
-@shared_task(name=_B2C_EMAIL_TASK.format('send_b2c_subscription_payment_failed_email'))
-def send_b2c_subscription_payment_failed_email(
-    user_email,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name=_B2C_EMAIL_TASK.format('send_b2c_subscription_payment_failed_email'))
+def send_b2c_subscription_payment_failed_email(self,
+        user_email,
     user_name,
     plan_name,
     failed_amount,
@@ -154,12 +163,16 @@ def send_b2c_subscription_payment_failed_email(
         graph_send_mail(subject, html_message, user_email)
         return f'B2C payment failed email sent to {user_email}'
     except Exception as e:
-        return f'Failed B2C payment failed email: {e}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_b2c_subscription_payment_failed_email",
+        )
 
 
-@shared_task(name=_B2C_EMAIL_TASK.format('send_b2c_subscription_expiring_soon_email'))
-def send_b2c_subscription_expiring_soon_email(
-    user_email,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name=_B2C_EMAIL_TASK.format('send_b2c_subscription_expiring_soon_email'))
+def send_b2c_subscription_expiring_soon_email(self,
+        user_email,
     user_name,
     plan_name,
     access_until_display,
@@ -184,12 +197,16 @@ def send_b2c_subscription_expiring_soon_email(
         graph_send_mail(subject, html_message, user_email)
         return f'B2C expiring notice sent to {user_email}'
     except Exception as e:
-        return f'Failed B2C expiring email: {e}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_b2c_subscription_expiring_soon_email",
+        )
 
 
-@shared_task(name=_B2C_EMAIL_TASK.format('send_b2c_subscription_cancelled_email'))
-def send_b2c_subscription_cancelled_email(
-    user_email,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name=_B2C_EMAIL_TASK.format('send_b2c_subscription_cancelled_email'))
+def send_b2c_subscription_cancelled_email(self,
+        user_email,
     user_name,
     plan_name,
     cancellation_date_display,
@@ -216,12 +233,16 @@ def send_b2c_subscription_cancelled_email(
         graph_send_mail(subject, html_message, user_email)
         return f'B2C cancelled email sent to {user_email}'
     except Exception as e:
-        return f'Failed B2C cancelled email: {e}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_b2c_subscription_cancelled_email",
+        )
 
 
-@shared_task(name=_B2C_EMAIL_TASK.format('send_b2c_subscription_scheduled_cancel_email'))
-def send_b2c_subscription_scheduled_cancel_email(
-    user_email,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name=_B2C_EMAIL_TASK.format('send_b2c_subscription_scheduled_cancel_email'))
+def send_b2c_subscription_scheduled_cancel_email(self,
+        user_email,
     user_name,
     plan_name,
     access_until_display,
@@ -246,11 +267,15 @@ def send_b2c_subscription_scheduled_cancel_email(
         graph_send_mail(subject, html_message, user_email)
         return f'B2C scheduled cancel email sent to {user_email}'
     except Exception as e:
-        return f'Failed B2C scheduled cancel email: {e}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_b2c_subscription_scheduled_cancel_email",
+        )
 
 
-@shared_task(name=_B2C_EMAIL_TASK.format('send_b2c_subscription_notice_email'))
-def send_b2c_subscription_notice_email(user_email, user_name, subject, headline, body_html_paragraph):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name=_B2C_EMAIL_TASK.format('send_b2c_subscription_notice_email'))
+def send_b2c_subscription_notice_email(self, user_email, user_name, subject, headline, body_html_paragraph):
     """
     Generic notice (manual tasks, rare webhook edge cases).
 
@@ -272,13 +297,17 @@ def send_b2c_subscription_notice_email(user_email, user_name, subject, headline,
         graph_send_mail(subject, html_message, user_email)
         return f'B2C notice email sent to {user_email}'
     except Exception as e:
-        return f'Failed B2C notice email: {e}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_b2c_subscription_notice_email",
+        )
 
 
-@shared_task(
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, 
     name=_B2C_EMAIL_TASK.format('send_b2c_subscription_payment_method_updated_email'),
 )
-def send_b2c_subscription_payment_method_updated_email(user_email, user_name):
+def send_b2c_subscription_payment_method_updated_email(self, user_email, user_name):
     """
     Confirmation after updating card in the app.
 
@@ -294,5 +323,9 @@ def send_b2c_subscription_payment_method_updated_email(user_email, user_name):
         graph_send_mail(subject, html_message, user_email)
         return f'B2C payment method email sent to {user_email}'
     except Exception as e:
-        return f'Failed B2C payment method email: {e}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_b2c_subscription_payment_method_updated_email",
+        )
 

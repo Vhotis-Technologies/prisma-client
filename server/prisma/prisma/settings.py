@@ -9,6 +9,8 @@ import dj_database_url
 from celery.schedules import crontab
 from corsheaders.defaults import default_headers
 from google.oauth2 import service_account
+
+from main.utils.redis_url import build_redis_url
 # Env names
 CAR_REG_USERNAME = os.getenv("CAR_REG_USERNAME", "vhotis").strip() or None
 
@@ -188,7 +190,7 @@ CORS_ALLOW_HEADERS = (
 
 
 def _build_allowed_hosts() -> list[str]:
-    raw = (os.getenv('ALLOWED_HOSTS') or '').strip()
+    raw = (os.getenv('ALLOWED_HOSTS') or os.getenv('DJANGO_ALLOWED_HOSTS') or '').strip()
     hosts = [h.strip() for h in raw.split(',') if h.strip()] if raw else [
         'localhost',
         '127.0.0.1',
@@ -212,6 +214,11 @@ def _build_allowed_hosts() -> list[str]:
     for h in hosts:
         add(h)
 
+    # Container healthchecks probe http://127.0.0.1:8000/health (Host: 127.0.0.1).
+    # Keep these even when ALLOWED_HOSTS is a tight production hostname list.
+    add('127.0.0.1')
+    add('localhost')
+
     # Rotating Ngrok tunnels: subdomain changes per session — allow any subdomain of these roots.
     if IS_STAGING:
         for suffix in ('.ngrok-free.app', '.ngrok.io', '.ngrok.app'):
@@ -223,7 +230,10 @@ ALLOWED_HOSTS = _build_allowed_hosts()
 USE_X_FORWARDED_HOST = True
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
-DEBUG = os.getenv('DEBUG') == 'True'
+if PRISMA_ENV == 'production':
+    DEBUG = False
+else:
+    DEBUG = os.getenv('DEBUG') == 'True'
 INSTALLED_APPS = [
     'daphne',
     'django.contrib.admin',
@@ -446,7 +456,7 @@ else:
             'BACKEND': 'django.core.cache.backends.redis.RedisCache',
             'LOCATION': os.getenv(
                 'REDIS_URL',
-                f'redis://{_redis_host}:{_redis_port}/2',
+                build_redis_url(_redis_host, _redis_port, 2),
             ),
             'OPTIONS': {},
         },
@@ -486,7 +496,12 @@ else:
         "default": {
             "BACKEND": "channels_redis.pubsub.RedisPubSubChannelLayer",
             "CONFIG": {
-                "hosts": [f"redis://{_redis_host}:{_redis_port}/{_redis_db_channels}"],
+                "hosts": [
+                    os.getenv(
+                        'REDIS_CHANNELS_URL',
+                        build_redis_url(_redis_host, _redis_port, _redis_db_channels),
+                    ),
+                ],
             },
         },
     }
@@ -531,11 +546,11 @@ SIMPLE_JWT = {
 
 CELERY_BROKER_URL = os.getenv(
     'CELERY_BROKER_URL',
-    f'redis://{_redis_host}:{_redis_port}/0',
+    build_redis_url(_redis_host, _redis_port, 0),
 )
 CELERY_RESULT_BACKEND = os.getenv(
     'CELERY_RESULT_BACKEND',
-    f'redis://{_redis_host}:{_redis_port}/1',
+    build_redis_url(_redis_host, _redis_port, 1),
 )
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
@@ -670,15 +685,19 @@ LOGGING = {
     'handlers': {
         'file': {
             'level': 'INFO',
-            'class': 'logging.FileHandler',
+            'class': 'logging.handlers.RotatingFileHandler',
             'filename': BASE_DIR / 'logs' / 'django.log',
             'formatter': 'verbose',
+            'maxBytes': 10 * 1024 * 1024,
+            'backupCount': 5,
         },
         'error_file': {
             'level': 'ERROR',
-            'class': 'logging.FileHandler',
+            'class': 'logging.handlers.RotatingFileHandler',
             'filename': BASE_DIR / 'logs' / 'django_error.log',
             'formatter': 'verbose',
+            'maxBytes': 10 * 1024 * 1024,
+            'backupCount': 5,
         },
         'console': {
             'level': 'DEBUG',
@@ -704,6 +723,21 @@ LOGGING = {
         'main.views.booking': {
             'handlers': ['console', 'file', 'error_file'],
             'level': 'DEBUG',
+            'propagate': False,
+        },
+        'main.observability': {
+            'handlers': ['console', 'file', 'error_file'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'django.request': {
+            'handlers': ['console', 'file', 'error_file'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'django.security': {
+            'handlers': ['console', 'file', 'error_file'],
+            'level': 'WARNING',
             'propagate': False,
         },
     },

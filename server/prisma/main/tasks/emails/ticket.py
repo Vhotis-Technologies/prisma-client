@@ -1,19 +1,18 @@
 """Celery tasks: support ticket created / resolved customer emails."""
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from django.template.loader import render_to_string
 
 from main.utils.graph_mail import send_mail as graph_send_mail
 
 
-@shared_task
-def send_ticket_created_email(
-    user_email,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_ticket_created_email(self, user_email,
     customer_name,
     ticket_code,
     issue_type,
     booking_reference,
-    description_preview,
-):
+    description_preview,):
     """
     Notify customer when a support ticket is opened.
 
@@ -37,16 +36,18 @@ def send_ticket_created_email(
         graph_send_mail(subject, html_message, user_email)
         return f"Ticket created email sent to {user_email}"
     except Exception as e:
-        return f"Failed to send ticket created email: {e!s}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_ticket_created_email",
+        )
 
 
-@shared_task
-def send_ticket_resolved_email(
-    user_email,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_ticket_resolved_email(self, user_email,
     customer_name,
     ticket_code,
-    resolution_message="",
-):
+    resolution_message="",):
     """
     Notify customer when support marks the ticket resolved or closed.
 
@@ -66,4 +67,8 @@ def send_ticket_resolved_email(
         graph_send_mail(subject, html_message, user_email)
         return f"Ticket resolved email sent to {user_email}"
     except Exception as e:
-        return f"Failed to send ticket resolved email: {e!s}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_ticket_resolved_email",
+        )

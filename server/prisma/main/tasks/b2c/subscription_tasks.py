@@ -1,6 +1,7 @@
 """B2C subscription Celery tasks (non-email helpers and beat reminders)."""
 
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from datetime import timedelta
 from dateutil.relativedelta import relativedelta
 
@@ -8,8 +9,8 @@ from django.db.models import Q
 from django.utils import timezone
 
 
-@shared_task(name='main.tasks.expire_b2c_past_due_subscriptions')
-def expire_b2c_past_due_subscriptions():
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name='main.tasks.expire_b2c_past_due_subscriptions')
+def expire_b2c_past_due_subscriptions(self):
     """
     Mark past_due B2C subscriptions as expired when their 3-day grace window ends.
 
@@ -32,11 +33,15 @@ def expire_b2c_past_due_subscriptions():
         )
         return f'B2C past_due subscriptions expired: {updated}'
     except Exception as e:
-        return f'Failed expire_b2c_past_due_subscriptions: {str(e)}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="expire_b2c_past_due_subscriptions",
+        )
 
 
-@shared_task(name='main.tasks.send_b2c_subscription_expiry_reminders')
-def send_b2c_subscription_expiry_reminders():
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name='main.tasks.send_b2c_subscription_expiry_reminders')
+def send_b2c_subscription_expiry_reminders(self):
     """
     Email B2C subscribers whose plan benefits end within the next 7 days.
 
@@ -90,11 +95,15 @@ def send_b2c_subscription_expiry_reminders():
         return f'B2C subscription expiry reminder emails queued: {sent}'
 
     except Exception as e:
-        return f'Failed B2C subscription expiry reminders: {str(e)}'
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_b2c_subscription_expiry_reminders",
+        )
 
 
-@shared_task(name='main.tasks.b2c.b2c_subscription_task.create_subscription')
-def create_subscription(user_id, tier_id, billing_cycle, vehicle_category=None):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name='main.tasks.b2c.b2c_subscription_task.create_subscription')
+def create_subscription(self, user_id, tier_id, billing_cycle, vehicle_category=None):
     """
     Admin/migration helper: create B2C subscription rows from catalog tier pricing.
 

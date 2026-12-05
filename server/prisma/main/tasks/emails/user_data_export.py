@@ -1,5 +1,6 @@
 """Celery task: email a GDPR subject-access PDF export to a customer."""
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from django.template.loader import render_to_string
 
 from main.services.user_data_export import (
@@ -13,12 +14,10 @@ from main.utils.graph_mail import send_mail_with_attachments
 from main.utils.legal_urls import email_legal_context
 
 
-@shared_task
-def send_user_data_export_email(
-    entity_type: str,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_user_data_export_email(self, entity_type: str,
     entity_id: str,
-    recipient_email: str | None = None,
-):
+    recipient_email: str | None = None,):
     """
     Build a personal-data PDF for an entity and email it to the customer.
 
@@ -69,4 +68,8 @@ def send_user_data_export_email(
         )
         return f"User data export emailed to {to_address}"
     except Exception as exc:
-        return f"Failed to send user data export email: {exc}"
+        fail_and_retry(
+            self,
+            exc,
+            task_name="send_user_data_export_email",
+        )

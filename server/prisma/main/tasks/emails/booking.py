@@ -4,6 +4,7 @@ Celery tasks and helpers for booking confirmation and 6-hour reminder emails.
 Uses Microsoft Graph mail and ``email_legal_context`` for footer links.
 """
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from django.conf import settings
 from django.template.loader import render_to_string
 from datetime import datetime
@@ -12,9 +13,8 @@ from main.models import BulkOrder
 from main.utils.legal_urls import email_legal_context
 
 
-@shared_task
-def send_booking_confirmation_email(
-    user_email,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_booking_confirmation_email(self, user_email,
     customer_name,
     booking_reference,
     vehicle_make,
@@ -29,8 +29,7 @@ def send_booking_confirmation_email(
         guest_results_expires_days=None,
         guest_claim_url=None,
         venue_instructions=None,
-        vehicle_location_note=None,
-):
+        vehicle_location_note=None,):
     """
     Send single-booking confirmation email after detailer acceptance.
 
@@ -77,18 +76,20 @@ def send_booking_confirmation_email(
         graph_send_mail(subject, html_message, user_email)
         return f"Booking confirmation email sent successfully to {user_email}"
     except Exception as e:
-        return f"Failed to send booking confirmation email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_booking_confirmation_email",
+        )
 
 
-@shared_task
-def send_guest_photos_ready_email(
-    user_email,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_guest_photos_ready_email(self, user_email,
     customer_name,
     booking_reference,
     guest_results_url,
     guest_results_expires_days=None,
-    guest_claim_url=None,
-):
+    guest_claim_url=None,):
     """
     Email a guest when job photos or health-check notes are ready.
 
@@ -117,7 +118,11 @@ def send_guest_photos_ready_email(
         graph_send_mail(subject, html_message, user_email)
         return f"Guest photos-ready email sent successfully to {user_email}"
     except Exception as e:
-        return f"Failed to send guest photos-ready email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_guest_photos_ready_email",
+        )
 
 
 def _bulk_order_date_time(order_data):
@@ -171,8 +176,8 @@ def _bulk_service_valet_names(order_data):
     return service_name, valet_name
 
 
-@shared_task
-def send_bulk_booking_confirmation_email(bulk_order_id):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_bulk_booking_confirmation_email(self, bulk_order_id):
     """
     Send one confirmation email for an entire bulk order (multiple vehicles).
 
@@ -215,7 +220,11 @@ def send_bulk_booking_confirmation_email(bulk_order_id):
         graph_send_mail(subject, html_message, user.email)
         return f"Bulk booking confirmation email sent successfully to {user.email}"
     except Exception as e:
-        return f"Failed to send bulk booking confirmation email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_bulk_booking_confirmation_email",
+        )
 
 
 def deliver_single_booking_reminder_6h_email(appointment):

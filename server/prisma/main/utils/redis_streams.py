@@ -6,6 +6,8 @@ Uses consumer groups for at-least-once delivery and recovery after restarts.
 import os
 import redis
 
+from main.utils.redis_url import redis_password
+
 REDIS_HOST = os.environ.get("REDIS_HOST", "prisma_redis")
 REDIS_PORT = int(os.environ.get("REDIS_PORT", "6379"))
 REDIS_DB = int(os.environ.get("REDIS_DB", "0"))
@@ -26,15 +28,19 @@ def get_redis(decode_responses=True, socket_timeout=None):
     Returns:
         redis.Redis: Connected client (caller should ``close()`` when done).
     """
-    return redis.Redis(
-        host=REDIS_HOST,
-        port=REDIS_PORT,
-        db=REDIS_DB,
-        decode_responses=decode_responses,
-        socket_connect_timeout=5,
-        socket_timeout=socket_timeout,
-        health_check_interval=0,
-    )
+    kwargs = {
+        "host": REDIS_HOST,
+        "port": REDIS_PORT,
+        "db": REDIS_DB,
+        "decode_responses": decode_responses,
+        "socket_connect_timeout": 5,
+        "socket_timeout": socket_timeout,
+        "health_check_interval": 0,
+    }
+    pw = redis_password()
+    if pw:
+        kwargs["password"] = pw
+    return redis.Redis(**kwargs)
 
 
 def stream_add(stream_key, data_dict, maxlen=MAXLEN_DEFAULT):

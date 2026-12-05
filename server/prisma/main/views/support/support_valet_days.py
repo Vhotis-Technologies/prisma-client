@@ -14,6 +14,7 @@ Cancelling an open day releases the block. Refunds are a later step.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime
 from django.db import IntegrityError
@@ -35,6 +36,8 @@ from main.services.venue_terms import VenueTermsError, normalize_services, parse
 from main.views.support.support_permission_access import SupportPermissionAccess
 
 ACTOR_HEADER = "X-Support-Actor-Email"
+
+logger = logging.getLogger(__name__)
 
 
 def _actor(request) -> str:
@@ -393,12 +396,24 @@ class SupportValetDaysView(APIView):
         try:
             venue = Venue.objects.get(pk=venue_id)
         except (Venue.DoesNotExist, ValueError, TypeError):
+            logger.warning("valet_redeem_free_wash_failed reason=venue_not_found venue_id=%s", venue_id or "-")
             return Response({"error": "Venue not found."}, status=status.HTTP_404_NOT_FOUND)
         try:
             with transaction.atomic():
                 row = redeem_free_wash(venue)
         except ValueError as exc:
+            logger.warning(
+                "valet_redeem_free_wash_failed reason=%s venue_id=%s",
+                str(exc),
+                venue_id,
+            )
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        logger.info(
+            "valet_redeem_free_wash_ok venue_id=%s earning_id=%s amount=%s",
+            venue_id,
+            str(row.id),
+            str(row.amount),
+        )
         return Response({"data": {"code": row.redeemed_code, "amount": str(row.amount)}})
 
     def _mark_paid(self, request):
