@@ -328,11 +328,14 @@ def create_booking_from_pending(pending_booking):
                 pass
 
     # Calculate amounts (pre_voucher_total_amount = full service total stored on appointment when voucher used)
+    from main.pricing import VAT_RATE, VAT_RATE_PERCENT
+
     subtotal_amount = booking_data.get('subtotal_amount')
     vat_amount = booking_data.get('vat_amount')
-    vat_rate = booking_data.get('vat_rate', 23.00)
+    vat_rate = booking_data.get('vat_rate', float(VAT_RATE_PERCENT))
     pre_voucher_total = booking_data.get('pre_voucher_total_amount')
     total_amount = booking_data.get('total_amount')
+    _default_vat_fraction = float(VAT_RATE)
 
     if pre_voucher_total is not None:
         try:
@@ -340,12 +343,12 @@ def create_booking_from_pending(pending_booking):
         except (TypeError, ValueError):
             total_amount = 0
         if subtotal_amount is None or vat_amount is None:
-            vat_rate_decimal = vat_rate / 100 if vat_rate else 0.23
+            vat_rate_decimal = vat_rate / 100 if vat_rate else _default_vat_fraction
             subtotal_amount = total_amount / (1 + vat_rate_decimal)
             vat_amount = total_amount - subtotal_amount
     elif subtotal_amount is None or vat_amount is None:
         if total_amount:
-            vat_rate_decimal = vat_rate / 100 if vat_rate else 0.23
+            vat_rate_decimal = vat_rate / 100 if vat_rate else _default_vat_fraction
             subtotal_amount = total_amount / (1 + vat_rate_decimal)
             vat_amount = total_amount - subtotal_amount
         else:

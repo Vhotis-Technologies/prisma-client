@@ -203,10 +203,14 @@ class EventsView(APIView):
                     "fleet_price": float(service.fleet_price) if service.fleet_price else None,
                 }
                 service_type_data.append(service_items)
+            from main.pricing import public_pricing_constants
+
             return Response(
                 {
                     "services": service_type_data,
-                    "suv_surcharge_percent": float(suv_surcharge_percent()),
+                    **public_pricing_constants(
+                        suv_surcharge_percent=float(suv_surcharge_percent()),
+                    ),
                 },
                 status=status.HTTP_200_OK,
             )

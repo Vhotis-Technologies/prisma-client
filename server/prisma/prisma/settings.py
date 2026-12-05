@@ -21,11 +21,18 @@ IS_STAGING = PRISMA_ENV == 'staging'
 _IS_COLLECTSTATIC = any(
     arg == 'collectstatic' or arg.endswith('/collectstatic') for arg in sys.argv
 )
+# Local / CI test runs: no Postgres, GCS, or Redis required.
+_IS_TESTING = (
+    os.getenv('PRISMA_TESTING', '').strip().lower() in ('1', 'true', 'yes')
+    or any(arg == 'test' or arg.endswith('/test') for arg in sys.argv)
+)
 
 # Docker Redis hostname: prod share vs staging (single instance from client staging stack).
 _DEFAULT_REDIS_HOST = 'client_staging_redis' if IS_STAGING else 'prisma_redis'
 
-SECRET_KEY= os.getenv('DJANGO_SECRET_KEY')
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY') or (
+    'test-insecure-secret-key' if _IS_TESTING else None
+)
 # How long branch-admin (and future) invite links stay valid.
 INVITE_TOKEN_EXPIRY_HOURS = int(os.getenv('INVITE_TOKEN_EXPIRY_HOURS', '48'))
 # Guest booking results link lifetime (multi-view until expiry or revoke).
@@ -296,16 +303,23 @@ from django.core.exceptions import ImproperlyConfigured
 
 _database_url = _resolve_database_url()
 if not _database_url:
-    raise ImproperlyConfigured(
-        'Set DATABASE_URL or POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST, and POSTGRES_DB '
-        f'(PRISMA_ENV={PRISMA_ENV!r}).'
-    )
+    if _IS_TESTING:
+        _database_url = 'sqlite:///:memory:'
+    else:
+        raise ImproperlyConfigured(
+            'Set DATABASE_URL or POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST, and POSTGRES_DB '
+            f'(PRISMA_ENV={PRISMA_ENV!r}).'
+        )
 DATABASES = {
     'default': dj_database_url.config(
         default=_database_url,
         conn_max_age=int(os.getenv('DATABASE_CONN_MAX_AGE', '0')),
     ),
 }
+if _IS_TESTING and DATABASES['default'].get('ENGINE', '').endswith('sqlite3'):
+    # Keep in-memory SQLite shared across connections during a test run.
+    DATABASES['default'].setdefault('OPTIONS', {})
+    DATABASES['default']['OPTIONS']['timeout'] = 20
 
 # Media storage. collectstatic only needs staticfiles — never load GCS secrets during image build.
 _STATICFILES_STORAGE = {
@@ -334,7 +348,7 @@ def _gcs_credentials_from_env(*env_names):
     return service_account.Credentials.from_service_account_file(raw, scopes=_GCS_SCOPES)
 
 
-if _IS_COLLECTSTATIC:
+if _IS_COLLECTSTATIC or _IS_TESTING:
     STORAGES = {
         'default': {
             'BACKEND': 'django.core.files.storage.FileSystemStorage',
@@ -419,16 +433,24 @@ _redis_host = os.getenv('REDIS_HOST', _DEFAULT_REDIS_HOST)
 _redis_port = int(os.getenv('REDIS_PORT', '6379'))
 
 # Cache (for django-ratelimit and other usage; Redis shared with Celery/Channels, different DB index)
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.redis.RedisCache',
-        'LOCATION': os.getenv(
-            'REDIS_URL',
-            f'redis://{_redis_host}:{_redis_port}/2',
-        ),
-        'OPTIONS': {},
-    },
-}
+if _IS_TESTING:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'prisma-tests',
+        },
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': os.getenv(
+                'REDIS_URL',
+                f'redis://{_redis_host}:{_redis_port}/2',
+            ),
+            'OPTIONS': {},
+        },
+    }
 
 # REST Framework Configuration — browsable API only when staging and DEBUG (prod-like staging: JSON only).
 _rest_renderers = ['rest_framework.renderers.JSONRenderer']
@@ -453,14 +475,21 @@ REST_FRAMEWORK = {
 # Dedicated DB so Channels idle waits do not share Celery broker DB 0.
 # Pub/sub layer avoids BZPOPMIN, which redis-py asyncio treats as a hard timeout.
 _redis_db_channels = int(os.getenv('REDIS_CHANNELS_DB', '5'))
-CHANNEL_LAYERS = {
-    "default": {
-        "BACKEND": "channels_redis.pubsub.RedisPubSubChannelLayer",
-        "CONFIG": {
-            "hosts": [f"redis://{_redis_host}:{_redis_port}/{_redis_db_channels}"],
+if _IS_TESTING:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels.layers.InMemoryChannelLayer",
         },
-    },
-}
+    }
+else:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels_redis.pubsub.RedisPubSubChannelLayer",
+            "CONFIG": {
+                "hosts": [f"redis://{_redis_host}:{_redis_port}/{_redis_db_channels}"],
+            },
+        },
+    }
 
 # WebSocket Configuration
 CHANNELS_WS_PROTOCOLS = ["websocket"]
@@ -515,6 +544,13 @@ CELERY_TIMEZONE = TIME_ZONE
 CELERY_DEFAULT_QUEUE = 'client_queue'
 CELERY_TASK_DEFAULT_QUEUE = 'client_queue'
 CELERY_WORKER_CONCURRENCY = os.getenv('CELERY_WORKER_CONCURRENCY', '1')
+
+if _IS_TESTING:
+    CELERY_TASK_ALWAYS_EAGER = True
+    CELERY_TASK_EAGER_PROPAGATES = True
+    CELERY_BROKER_URL = 'memory://'
+    CELERY_RESULT_BACKEND = 'cache+memory://'
+    EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'
 
 
 # Celery Beat Configuration

@@ -106,6 +106,8 @@ export type BookingQuote = {
     expires_at: string | null;
   } | null;
   vat_rate_percent: number;
+  travel_surcharge_eur?: number;
+  express_fee_eur?: number;
   suv_surcharge_percent?: number;
   travel_surcharge?: number;
 };
