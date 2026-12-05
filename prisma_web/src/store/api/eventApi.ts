@@ -24,16 +24,28 @@ type CrewTimeSlot = {
 export type ServiceCatalog = {
   services: ServiceType[];
   suvSurchargePercent: number;
+  vatRatePercent: number;
+  travelSurchargeEur: number;
+  expressFeeEur: number;
+  businessHoursLabel: string;
 };
 
 export async function fetchServiceType(): Promise<ServiceCatalog> {
   const data = await getData<{
     services: ServiceType[];
     suv_surcharge_percent: number;
+    vat_rate_percent?: number;
+    travel_surcharge_eur?: number;
+    express_fee_eur?: number;
+    business_hours_label?: string;
   }>("/api/v1/events/get_service_type/");
   return {
     services: data.services || [],
     suvSurchargePercent: Number(data.suv_surcharge_percent),
+    vatRatePercent: Number(data.vat_rate_percent ?? 13.5),
+    travelSurchargeEur: Number(data.travel_surcharge_eur ?? 10),
+    expressFeeEur: Number(data.express_fee_eur ?? 30),
+    businessHoursLabel: data.business_hours_label || "9am-9pm",
   };
 }
 

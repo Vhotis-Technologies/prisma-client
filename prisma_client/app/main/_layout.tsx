@@ -19,6 +19,7 @@ import { BlurView } from "expo-blur";
 import { BackButton } from "@/app/components/shared/BackButton";
 import { canUsePersonalGarage } from "@/app/utils/account";
 import { useBookingLiveUpdates } from "@/app/app-hooks/useBookingLiveUpdates";
+import { BUSINESS_HOURS_LABEL } from "@/constants/Pricing";
 
 /* Thin strip above the header: email | opening hours | phone on one line */
 const SupportStrip = () => {
@@ -42,7 +43,7 @@ const SupportStrip = () => {
       <View style={styles.supportItem}>
         <Ionicons name="time-outline" size={12} color="#FFFFFF" />
         <StyledText variant="bodySmall" style={styles.supportText}>
-          9am-9pm
+          {BUSINESS_HOURS_LABEL}
         </StyledText>
       </View>
       {divider}
