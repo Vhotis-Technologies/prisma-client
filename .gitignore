@@ -44,6 +44,14 @@ env
 
 redis/data/dump.rdb
 
+# Backend test artifacts
+server/prisma/test_db.sqlite3
+server/prisma/**/__pycache__/
+**/__pycache__/
+*.pyc
+server/prisma/logs/*.log
+server/prisma/logs/.gitkeep
+
 prisma_client/node_modules
 prisma_client/google-services.json
 prisma_client/prisma-client-f1fb0-firebase-adminsdk-fbsvc-ccf1ad777b.json

@@ -543,6 +543,7 @@ export default function BookPage() {
         complimentarySource: source,
         voucher: appliedFree ? null : voucher,
         bookingReference,
+        pricing: quote,
       });
       const data = await createPaymentSheet({
         amount: Math.round(amountDue * 100),
