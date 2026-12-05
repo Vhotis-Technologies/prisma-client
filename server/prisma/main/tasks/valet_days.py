@@ -2,7 +2,7 @@
 from celery import shared_task
 
 
-@shared_task
+@shared_task(name="main.tasks.run_valet_day_maintenance")
 def run_valet_day_maintenance():
     """Confirm or cancel days at cut-off, remind customers, alert support, retry refunds."""
     from main.services.valet_lifecycle import (

@@ -22,6 +22,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Need HEAD~1 for the mobile change diff (default shallow fetch is depth 1).
+          fetch-depth: 2
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -41,33 +44,52 @@ jobs:
 
       - name: Check for mobile app changes
         id: check-changes
+        env:
+          # Prefer the push before-SHA when present; fall back to HEAD~1 (fetch-depth: 2).
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
-          if git diff --name-only HEAD~1 HEAD | grep -E '^prisma_client/' > /dev/null; then
-            echo "has_mobile_changes=true" >> $GITHUB_OUTPUT
-            if git diff --name-only HEAD~1 HEAD | grep -E '^prisma_client/(package\.json|app\.json|eas\.json|app\.config\.js|app\.config\.ts|android/|ios/)' > /dev/null; then
-              echo "needs_native_build=true" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          if [ -n "${BEFORE_SHA}" ] && [ "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            BASE="${BEFORE_SHA}"
+          else
+            BASE="HEAD~1"
+          fi
+          if git diff --name-only "${BASE}" HEAD | grep -E '^prisma_client/' > /dev/null; then
+            echo "has_mobile_changes=true" >> "$GITHUB_OUTPUT"
+            if git diff --name-only "${BASE}" HEAD | grep -E '^prisma_client/(package\.json|app\.json|eas\.json|app\.config\.js|app\.config\.ts|android/|ios/)' > /dev/null; then
+              echo "needs_native_build=true" >> "$GITHUB_OUTPUT"
             else
-              echo "needs_native_build=false" >> $GITHUB_OUTPUT
+              echo "needs_native_build=false" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "has_mobile_changes=false" >> $GITHUB_OUTPUT
-            echo "needs_native_build=false" >> $GITHUB_OUTPUT
+            echo "has_mobile_changes=false" >> "$GITHUB_OUTPUT"
+            echo "needs_native_build=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Determine update type and branch
         id: update-info
+        env:
+          # Multi-line commit messages break inline ${{ }} interpolation in the script body.
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
+          set -euo pipefail
           if [ "${{ github.ref }}" = "refs/heads/master" ] || [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            echo "branch=production" >> $GITHUB_OUTPUT
-            echo "message=🚀 Production update: ${{ github.event.head_commit.message }}" >> $GITHUB_OUTPUT
-            echo "channel=production" >> $GITHUB_OUTPUT
-            echo "environment=production" >> $GITHUB_OUTPUT
+            echo "branch=production" >> "$GITHUB_OUTPUT"
+            echo "channel=production" >> "$GITHUB_OUTPUT"
+            echo "environment=production" >> "$GITHUB_OUTPUT"
+            PREFIX="Production update: "
           else
-            echo "branch=staging" >> $GITHUB_OUTPUT
-            echo "message=🧪 Staging update: ${{ github.event.head_commit.message }}" >> $GITHUB_OUTPUT
-            echo "channel=staging" >> $GITHUB_OUTPUT
-            echo "environment=staging" >> $GITHUB_OUTPUT
+            echo "branch=staging" >> "$GITHUB_OUTPUT"
+            echo "channel=staging" >> "$GITHUB_OUTPUT"
+            echo "environment=staging" >> "$GITHUB_OUTPUT"
+            PREFIX="Staging update: "
           fi
+          {
+            echo "message<<EOF"
+            printf '%s%s\n' "${PREFIX}" "${COMMIT_MESSAGE}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build native app (if needed)
         if: steps.check-changes.outputs.needs_native_build == 'true'
@@ -81,9 +103,12 @@ jobs:
 
       - name: Publish OTA update
         if: steps.check-changes.outputs.has_mobile_changes == 'true'
+        env:
+          UPDATE_MESSAGE: ${{ steps.update-info.outputs.message }}
+          UPDATE_BRANCH: ${{ steps.update-info.outputs.branch }}
         run: |
           echo "📱 Publishing OTA update..."
-          eas update --branch ${{ steps.update-info.outputs.branch }} --message "${{ steps.update-info.outputs.message }}"
+          eas update --branch "${UPDATE_BRANCH}" --message "${UPDATE_MESSAGE}"
 
       - name: Notify deployment status
         if: always()
