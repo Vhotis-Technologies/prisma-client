@@ -599,6 +599,7 @@ export default function GuestBookPage() {
         complimentarySource: null,
         voucher,
         bookingReference,
+        pricing: quote,
       });
       const data = await createGuestPaymentSheet({
         name: contactName.trim(),
