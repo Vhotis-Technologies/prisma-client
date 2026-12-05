@@ -24,6 +24,10 @@ app.conf.beat_schedule = {
         'task': 'main.tasks.send_six_hour_booking_reminder_emails',
         'schedule': crontab(minute='*/5'),
     },
+    'run-valet-day-maintenance': {
+        'task': 'main.tasks.run_valet_day_maintenance',
+        'schedule': crontab(minute='*/5'),
+    },
 }
 
 app.conf.timezone = 'UTC'

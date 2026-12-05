@@ -28,6 +28,8 @@ def send_booking_confirmation_email(
         guest_results_url=None,
         guest_results_expires_days=None,
         guest_claim_url=None,
+        venue_instructions=None,
+        vehicle_location_note=None,
 ):
     """
     Send single-booking confirmation email after detailer acceptance.
@@ -67,6 +69,8 @@ def send_booking_confirmation_email(
         guest_results_url=guest_results_url or '',
         guest_results_expires_days=guest_results_expires_days,
         guest_claim_url=guest_claim_url or '',
+        venue_instructions=venue_instructions or '',
+        vehicle_location_note=vehicle_location_note or '',
     )
     html_message = render_to_string('booking_confirmation.html', context)
     try:

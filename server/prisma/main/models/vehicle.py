@@ -266,6 +266,30 @@ class BookedAppointment(models.Model):
             ("partner", "Partner referral"),
         ],
     )
+    valet_day = models.ForeignKey(
+        "ValetDay",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="bookings",
+    )
+    venue = models.ForeignKey(
+        "Venue",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="bookings",
+    )
+    venue_code_used = models.CharField(max_length=16, blank=True)
+    venue_terms_snapshot = models.JSONField(null=True, blank=True)
+    vehicle_location_note = models.TextField(blank=True)
+    valet_reminder_24h_sent_at = models.DateTimeField(null=True, blank=True)
+    valet_reminder_morning_sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["valet_day", "start_time"], name="booked_valet_slot_idx"),
+        ]
 
     def __str__(self):
         vehicle = getattr(self, "vehicle", None)

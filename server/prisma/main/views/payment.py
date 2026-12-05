@@ -2695,6 +2695,10 @@ class StripeWebhookView(APIView):
                     if metadata.get('type') == 'guest_booking':
                         return self._handle_guest_booking_payment_intent(payment_intent, metadata)
 
+                    if metadata.get('type') == 'valet_booking':
+                        from main.services.valet_checkout import respond_to_valet_payment
+                        return respond_to_valet_payment(payment_intent, metadata)
+
                     # Client tip for a completed booking.
                     if metadata.get('type') == 'tip':
                         return self._handle_tip_payment_intent(payment_intent, metadata)
@@ -2868,7 +2872,7 @@ class StripeWebhookView(APIView):
                 payment_intent = event['data']['object']
                 metadata = payment_intent.get('metadata', {})
                 # No account was created for an unpaid guest checkout.
-                if metadata.get('type') == 'guest_booking':
+                if metadata.get('type') in ('guest_booking', 'valet_booking'):
                     return Response({'status': 'guest payment failed'}, status=status.HTTP_200_OK)
                 pending_booking_id = metadata.get('pending_booking_id')
                 

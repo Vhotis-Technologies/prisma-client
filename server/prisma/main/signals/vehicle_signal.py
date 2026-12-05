@@ -63,6 +63,11 @@ def handle_booking_completion(sender, instance, created, **kwargs):
     if previous_status == "completed":
         return
 
+    if instance.valet_day_id:
+        from main.services.valet_lifecycle import record_venue_earning
+
+        record_venue_earning(instance)
+
     user = instance.user
     now = timezone.now()
     service_name = getattr(getattr(instance, "service_type", None), "name", "") or ""

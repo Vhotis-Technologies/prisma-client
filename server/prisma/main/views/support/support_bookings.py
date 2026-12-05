@@ -224,6 +224,8 @@ def _serialize_bulk_order_summary(bulk_order: BulkOrder, appointments: list) -> 
             a.start_time or datetime.min.time(),
         ),
     )
+    rep_date = getattr(rep, "appointment_date", None)
+    rep_time = getattr(rep, "start_time", None)
     return {
         "kind": "bulk_order",
         "id": str(bulk_order.id),
@@ -231,6 +233,8 @@ def _serialize_bulk_order_summary(bulk_order: BulkOrder, appointments: list) -> 
         "booking_reference": bulk_order.booking_reference,
         "booking_date": _fmt_date(bulk_order.created_at.date()) if bulk_order.created_at else "",
         "appointment_date": _fmt_appointment(rep),
+        "appointment_date_iso": rep_date.isoformat() if rep_date else "",
+        "start_time_hhmm": rep_time.strftime("%H:%M") if rep_time else "",
         "status": _roll_up_bulk_status(appointments),
         "client_name": user.name or "",
         "client_type": _client_type(user),
@@ -413,6 +417,8 @@ def _serialize_booking_summary(booking: BookedAppointment) -> dict:
         "booking_reference": booking.booking_reference,
         "booking_date": _fmt_date(booking.booking_date),
         "appointment_date": _fmt_appointment(booking),
+        "appointment_date_iso": booking.appointment_date.isoformat() if booking.appointment_date else "",
+        "start_time_hhmm": booking.start_time.strftime("%H:%M") if booking.start_time else "",
         "status": _display_status(booking.status),
         "client_name": user.name or "",
         "client_type": _client_type(user),

@@ -544,6 +544,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'main.tasks.expire_b2c_past_due_subscriptions',
         'schedule': crontab(minute=15),  # Every hour at :15
     },
+    'run-valet-day-maintenance': {
+        'task': 'main.tasks.run_valet_day_maintenance',
+        'schedule': 300.0,
+    },
 }
 
 AUTH_USER_MODEL = 'main.User'

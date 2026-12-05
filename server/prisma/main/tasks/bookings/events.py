@@ -198,6 +198,18 @@ def notify_client_booking_confirmed(booking):
     should_email = user.allow_email_notifications and (
         bool(detailer_name) or getattr(user, "is_guest", False)
     )
+    venue_instructions = ""
+    location_note = ""
+    if getattr(booking, "valet_day_id", None):
+        bay = ""
+        venue = getattr(booking, "venue", None)
+        if venue is not None:
+            bay = (getattr(venue, "bay_instructions", None) or "").strip()
+        crew = f" Your crew is {detailer_name}." if detailer_name else ""
+        venue_instructions = f"Leave the car parked. No keys needed.{crew}"
+        if bay:
+            venue_instructions = f"{venue_instructions} {bay}"
+        location_note = (getattr(booking, "vehicle_location_note", None) or "").strip()
     if should_email:
         send_booking_confirmation_email.delay(
             user.email,
@@ -214,6 +226,8 @@ def notify_client_booking_confirmed(booking):
             guest_results_url=guest_results_url,
             guest_results_expires_days=guest_results_expires_days,
             guest_claim_url=guest_claim_url,
+            venue_instructions=venue_instructions,
+            vehicle_location_note=location_note,
         )
     if not getattr(user, "is_guest", False):
         send_push_notification.delay(

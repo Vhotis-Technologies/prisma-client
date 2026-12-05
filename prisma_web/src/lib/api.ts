@@ -30,6 +30,7 @@ const PUBLIC_PATH_PREFIXES = [
   "/api/v1/auth/accept-invite/",
   "/api/v1/garage/web-transfer-action/",
   "/api/v1/guest/",
+  "/api/v1/valet/",
   "/api/v1/places/",
 ];
 

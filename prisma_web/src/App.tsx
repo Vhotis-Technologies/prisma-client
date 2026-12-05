@@ -28,6 +28,7 @@ import TicketDetailPage from "./pages/TicketDetailPage";
 import BranchesPage from "./pages/BranchesPage";
 import PayoutsPage from "./pages/PayoutsPage";
 import WelcomePage from "./pages/WelcomePage";
+import VenueEntryPage from "./pages/VenueEntryPage";
 
 const routerBasename = import.meta.env.BASE_URL.replace(/\/$/, "") || undefined;
 
@@ -53,6 +54,8 @@ export default function App() {
           <Route path="/transfer/:transferId" element={<TransferPage />} />
           <Route path="/guest/b/:token" element={<GuestResultsPage />} />
           <Route path="/guest/claim/:token" element={<GuestClaimPage />} />
+          <Route path="/v" element={<VenueEntryPage />} />
+          <Route path="/v/:slug" element={<VenueEntryPage />} />
 
           <Route element={<RequireAuth />}>
             <Route path="/dashboard" element={<DashboardPage />} />

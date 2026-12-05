@@ -495,6 +495,10 @@ class EventsView(APIView):
                 )
                 
                 logger.info(f"Refund processed successfully: {refund.id}")
+                if booking.valet_day_id:
+                    from main.services.valet_lifecycle import void_booking_earnings
+
+                    void_booking_earnings(booking)
                 return {
                     'processed': True,
                     'amount': refund_amount,
@@ -594,6 +598,16 @@ class EventsView(APIView):
         Reject past dates/times; ensure the slot appears in detailer get_timeslots for this address.
         Detailer Job is updated asynchronously via publish_booking_rescheduled → Redis subscriber.
         """
+        if booking.valet_day_id:
+            from main.services.valet_lifecycle import valet_reschedule_error
+
+            nd, nt, parse_err = self._parse_reschedule_date_time(new_date, new_time)
+            if parse_err:
+                return False, parse_err
+            message = valet_reschedule_error(booking, nd, nt)
+            if message:
+                return False, message
+            return True, None
         try:
             nd, nt, parse_err = self._parse_reschedule_date_time(new_date, new_time)
             if parse_err:

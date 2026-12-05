@@ -15,6 +15,7 @@ from main.views.events import EventsView
 from main.views.dashboard import DashboardView
 from main.views.payment import PaymentView, StripeWebhookView
 from main.views.guest_booking import GuestBookingView
+from main.views.valet_public import ValetPublicView
 from main.views.terms import TermsView
 from django.conf import settings
 from django.conf.urls.static import static
@@ -39,6 +40,8 @@ from main.views.support.support_vouchers import SupportVouchersView
 from main.views.support.support_gift_vouchers import SupportGiftVouchersView
 from main.views.support.support_accounting import SupportAccountingView
 from main.views.support.support_payouts import SupportPayoutsView
+from main.views.support.support_venues import SupportVenuesView
+from main.views.support.support_valet_days import SupportValetDaysView
 
 
 app_name = 'main'
@@ -62,6 +65,7 @@ urlpatterns = [
     # --- Guest checkout (public, rate-limited) ---
     path('guest/images/<uuid:image_id>/', GuestBookingImageProxyView.as_view(), name='guest_booking_image'),
     path('guest/<action>/', GuestBookingView.as_view(), name='guest_booking'),
+    path('valet/<action>/', ValetPublicView.as_view(), name='valet_public'),
 
     # --- Google Places proxy (public, rate-limited; key stays server-side) ---
     path('places/<action>/', PlacesView.as_view(), name='places'),
@@ -122,6 +126,8 @@ urlpatterns = [
     path('support/gift-vouchers/<action>/', SupportGiftVouchersView.as_view(), name='support_gift_vouchers'),
     path('support/accounting/<action>/', SupportAccountingView.as_view(), name='support_accounting'),
     path('support/payouts/<action>/', SupportPayoutsView.as_view(), name='support_payouts'),
+    path('support/venues/<action>/', SupportVenuesView.as_view(), name='support_venues'),
+    path('support/valet-days/<action>/', SupportValetDaysView.as_view(), name='support_valet_days'),
 ]
 
 
