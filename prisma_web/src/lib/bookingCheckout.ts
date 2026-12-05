@@ -11,11 +11,14 @@ import type {
   ServiceType,
   ValetType,
 } from "../types/booking";
+import {
+  resolveVatRatePercent,
+  type ServerPricingConstants,
+} from "./pricingConstants";
 
 export { waitForPaymentConfirmation } from "../store/api/paymentApi";
 
 export const CONFIRMATION_STORAGE_KEY = "prisma.bookingConfirmation";
-const VAT_RATE = 0.135;
 
 export function formatLocalTime(hhmm: string): string {
   return `${hhmm}:00.000`;
@@ -72,6 +75,8 @@ type PayloadInput = {
   complimentarySource: ComplimentarySparkleSource | null;
   voucher: AppliedVoucher | null;
   bookingReference: string;
+  /** Prefer quote/catalog values over local fallbacks. */
+  pricing?: ServerPricingConstants | null;
 };
 
 export function buildCheckoutPayloads(input: PayloadInput): {
@@ -98,7 +103,7 @@ export function buildCheckoutPayloads(input: PayloadInput): {
         : input.amountDue,
     subtotal_amount: input.subtotal,
     vat_amount: input.vat,
-    vat_rate: VAT_RATE * 100,
+    vat_rate: resolveVatRatePercent(input.pricing),
     addons: input.addons,
     start_time: startTime,
     duration: input.durationMinutes,

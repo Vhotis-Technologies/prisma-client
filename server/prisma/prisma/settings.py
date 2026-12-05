@@ -9,6 +9,8 @@ import dj_database_url
 from celery.schedules import crontab
 from corsheaders.defaults import default_headers
 from google.oauth2 import service_account
+
+from main.utils.redis_url import build_redis_url
 # Env names
 CAR_REG_USERNAME = os.getenv("CAR_REG_USERNAME", "vhotis").strip() or None
 
@@ -21,11 +23,18 @@ IS_STAGING = PRISMA_ENV == 'staging'
 _IS_COLLECTSTATIC = any(
     arg == 'collectstatic' or arg.endswith('/collectstatic') for arg in sys.argv
 )
+# Local / CI test runs: no Postgres, GCS, or Redis required.
+_IS_TESTING = (
+    os.getenv('PRISMA_TESTING', '').strip().lower() in ('1', 'true', 'yes')
+    or any(arg == 'test' or arg.endswith('/test') for arg in sys.argv)
+)
 
 # Docker Redis hostname: prod share vs staging (single instance from client staging stack).
 _DEFAULT_REDIS_HOST = 'client_staging_redis' if IS_STAGING else 'prisma_redis'
 
-SECRET_KEY= os.getenv('DJANGO_SECRET_KEY')
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY') or (
+    'test-insecure-secret-key' if _IS_TESTING else None
+)
 # How long branch-admin (and future) invite links stay valid.
 INVITE_TOKEN_EXPIRY_HOURS = int(os.getenv('INVITE_TOKEN_EXPIRY_HOURS', '48'))
 # Guest booking results link lifetime (multi-view until expiry or revoke).
@@ -181,7 +190,7 @@ CORS_ALLOW_HEADERS = (
 
 
 def _build_allowed_hosts() -> list[str]:
-    raw = (os.getenv('ALLOWED_HOSTS') or '').strip()
+    raw = (os.getenv('ALLOWED_HOSTS') or os.getenv('DJANGO_ALLOWED_HOSTS') or '').strip()
     hosts = [h.strip() for h in raw.split(',') if h.strip()] if raw else [
         'localhost',
         '127.0.0.1',
@@ -205,6 +214,11 @@ def _build_allowed_hosts() -> list[str]:
     for h in hosts:
         add(h)
 
+    # Container healthchecks probe http://127.0.0.1:8000/health (Host: 127.0.0.1).
+    # Keep these even when ALLOWED_HOSTS is a tight production hostname list.
+    add('127.0.0.1')
+    add('localhost')
+
     # Rotating Ngrok tunnels: subdomain changes per session — allow any subdomain of these roots.
     if IS_STAGING:
         for suffix in ('.ngrok-free.app', '.ngrok.io', '.ngrok.app'):
@@ -216,7 +230,10 @@ ALLOWED_HOSTS = _build_allowed_hosts()
 USE_X_FORWARDED_HOST = True
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
-DEBUG = os.getenv('DEBUG') == 'True'
+if PRISMA_ENV == 'production':
+    DEBUG = False
+else:
+    DEBUG = os.getenv('DEBUG') == 'True'
 INSTALLED_APPS = [
     'daphne',
     'django.contrib.admin',
@@ -296,16 +313,23 @@ from django.core.exceptions import ImproperlyConfigured
 
 _database_url = _resolve_database_url()
 if not _database_url:
-    raise ImproperlyConfigured(
-        'Set DATABASE_URL or POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST, and POSTGRES_DB '
-        f'(PRISMA_ENV={PRISMA_ENV!r}).'
-    )
+    if _IS_TESTING:
+        _database_url = 'sqlite:///:memory:'
+    else:
+        raise ImproperlyConfigured(
+            'Set DATABASE_URL or POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST, and POSTGRES_DB '
+            f'(PRISMA_ENV={PRISMA_ENV!r}).'
+        )
 DATABASES = {
     'default': dj_database_url.config(
         default=_database_url,
         conn_max_age=int(os.getenv('DATABASE_CONN_MAX_AGE', '0')),
     ),
 }
+if _IS_TESTING and DATABASES['default'].get('ENGINE', '').endswith('sqlite3'):
+    # Keep in-memory SQLite shared across connections during a test run.
+    DATABASES['default'].setdefault('OPTIONS', {})
+    DATABASES['default']['OPTIONS']['timeout'] = 20
 
 # Media storage. collectstatic only needs staticfiles — never load GCS secrets during image build.
 _STATICFILES_STORAGE = {
@@ -334,7 +358,7 @@ def _gcs_credentials_from_env(*env_names):
     return service_account.Credentials.from_service_account_file(raw, scopes=_GCS_SCOPES)
 
 
-if _IS_COLLECTSTATIC:
+if _IS_COLLECTSTATIC or _IS_TESTING:
     STORAGES = {
         'default': {
             'BACKEND': 'django.core.files.storage.FileSystemStorage',
@@ -419,16 +443,24 @@ _redis_host = os.getenv('REDIS_HOST', _DEFAULT_REDIS_HOST)
 _redis_port = int(os.getenv('REDIS_PORT', '6379'))
 
 # Cache (for django-ratelimit and other usage; Redis shared with Celery/Channels, different DB index)
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.redis.RedisCache',
-        'LOCATION': os.getenv(
-            'REDIS_URL',
-            f'redis://{_redis_host}:{_redis_port}/2',
-        ),
-        'OPTIONS': {},
-    },
-}
+if _IS_TESTING:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'prisma-tests',
+        },
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': os.getenv(
+                'REDIS_URL',
+                build_redis_url(_redis_host, _redis_port, 2),
+            ),
+            'OPTIONS': {},
+        },
+    }
 
 # REST Framework Configuration — browsable API only when staging and DEBUG (prod-like staging: JSON only).
 _rest_renderers = ['rest_framework.renderers.JSONRenderer']
@@ -453,14 +485,26 @@ REST_FRAMEWORK = {
 # Dedicated DB so Channels idle waits do not share Celery broker DB 0.
 # Pub/sub layer avoids BZPOPMIN, which redis-py asyncio treats as a hard timeout.
 _redis_db_channels = int(os.getenv('REDIS_CHANNELS_DB', '5'))
-CHANNEL_LAYERS = {
-    "default": {
-        "BACKEND": "channels_redis.pubsub.RedisPubSubChannelLayer",
-        "CONFIG": {
-            "hosts": [f"redis://{_redis_host}:{_redis_port}/{_redis_db_channels}"],
+if _IS_TESTING:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels.layers.InMemoryChannelLayer",
         },
-    },
-}
+    }
+else:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels_redis.pubsub.RedisPubSubChannelLayer",
+            "CONFIG": {
+                "hosts": [
+                    os.getenv(
+                        'REDIS_CHANNELS_URL',
+                        build_redis_url(_redis_host, _redis_port, _redis_db_channels),
+                    ),
+                ],
+            },
+        },
+    }
 
 # WebSocket Configuration
 CHANNELS_WS_PROTOCOLS = ["websocket"]
@@ -502,11 +546,11 @@ SIMPLE_JWT = {
 
 CELERY_BROKER_URL = os.getenv(
     'CELERY_BROKER_URL',
-    f'redis://{_redis_host}:{_redis_port}/0',
+    build_redis_url(_redis_host, _redis_port, 0),
 )
 CELERY_RESULT_BACKEND = os.getenv(
     'CELERY_RESULT_BACKEND',
-    f'redis://{_redis_host}:{_redis_port}/1',
+    build_redis_url(_redis_host, _redis_port, 1),
 )
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
@@ -515,6 +559,13 @@ CELERY_TIMEZONE = TIME_ZONE
 CELERY_DEFAULT_QUEUE = 'client_queue'
 CELERY_TASK_DEFAULT_QUEUE = 'client_queue'
 CELERY_WORKER_CONCURRENCY = os.getenv('CELERY_WORKER_CONCURRENCY', '1')
+
+if _IS_TESTING:
+    CELERY_TASK_ALWAYS_EAGER = True
+    CELERY_TASK_EAGER_PROPAGATES = True
+    CELERY_BROKER_URL = 'memory://'
+    CELERY_RESULT_BACKEND = 'cache+memory://'
+    EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'
 
 
 # Celery Beat Configuration
@@ -543,6 +594,10 @@ CELERY_BEAT_SCHEDULE = {
     'expire-b2c-past-due-subscriptions': {
         'task': 'main.tasks.expire_b2c_past_due_subscriptions',
         'schedule': crontab(minute=15),  # Every hour at :15
+    },
+    'run-valet-day-maintenance': {
+        'task': 'main.tasks.run_valet_day_maintenance',
+        'schedule': 300.0,
     },
 }
 
@@ -630,15 +685,19 @@ LOGGING = {
     'handlers': {
         'file': {
             'level': 'INFO',
-            'class': 'logging.FileHandler',
+            'class': 'logging.handlers.RotatingFileHandler',
             'filename': BASE_DIR / 'logs' / 'django.log',
             'formatter': 'verbose',
+            'maxBytes': 10 * 1024 * 1024,
+            'backupCount': 5,
         },
         'error_file': {
             'level': 'ERROR',
-            'class': 'logging.FileHandler',
+            'class': 'logging.handlers.RotatingFileHandler',
             'filename': BASE_DIR / 'logs' / 'django_error.log',
             'formatter': 'verbose',
+            'maxBytes': 10 * 1024 * 1024,
+            'backupCount': 5,
         },
         'console': {
             'level': 'DEBUG',
@@ -664,6 +723,21 @@ LOGGING = {
         'main.views.booking': {
             'handlers': ['console', 'file', 'error_file'],
             'level': 'DEBUG',
+            'propagate': False,
+        },
+        'main.observability': {
+            'handlers': ['console', 'file', 'error_file'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'django.request': {
+            'handlers': ['console', 'file', 'error_file'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'django.security': {
+            'handlers': ['console', 'file', 'error_file'],
+            'level': 'WARNING',
             'propagate': False,
         },
     },

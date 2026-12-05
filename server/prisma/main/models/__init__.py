@@ -60,6 +60,8 @@ from .partner import (
 from .ticket import Ticket, TicketUpdate
 from .voucher import GiftVoucher, WinnerVoucher
 from .b2c import B2CSubcriptionTier, B2CSubcriptionPlan, B2CSubcription, B2CSubcriptionBilling
+from .venue import Venue, VenueTerms, VenueEarning
+from .valet_day import ValetDay
 
 __all__ = [
     'User', 'UserManager', 'Referral', 'Address', 'LoyaltyProgram', 'Promotions',
@@ -82,4 +84,8 @@ __all__ = [
     'B2CSubcriptionPlan',
     'B2CSubcription',
     'B2CSubcriptionBilling',
+    'Venue',
+    'VenueTerms',
+    'VenueEarning',
+    'ValetDay',
 ]

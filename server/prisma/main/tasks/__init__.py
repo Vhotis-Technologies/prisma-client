@@ -25,6 +25,7 @@ from main.tasks.notifications.scheduled import (
     cleanup_expired_pending_bookings,
     expire_old_transfers,
 )
+from main.tasks.valet_days import run_valet_day_maintenance
 
 # Bookings / events
 from main.tasks.bookings.events import (
@@ -69,6 +70,7 @@ __all__ = [
     'send_push_notification',
     'send_service_reminders',
     'send_six_hour_booking_reminder_emails',
+    'run_valet_day_maintenance',
     'send_promotion_expiration',
     'check_loyalty_decay',
     'cleanup_expired_pending_bookings',

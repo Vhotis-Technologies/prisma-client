@@ -52,6 +52,7 @@ from main.models import (
 from main.services.branch_spend import get_branch_spend_for_period
 from main.utils.bulk_invoice import serialize_bulk_order_invoice_list
 from main.services.booking_quote import (
+    expected_breakdown_from_booking_data,
     expected_bulk_total_from_booking_data,
     expected_bulk_payable_from_booking_data,
     record_bulk_complimentary_usage,
@@ -97,6 +98,157 @@ import logging
 stripe.api_key = settings.STRIPE_SECRET_KEY
 
 logger = logging.getLogger(__name__)
+
+# Crew create_booking requires these; incomplete client payloads must not look like a free slot.
+_REQUIRED_DETAILER_FIELDS = (
+    "booking_reference",
+    "booking_date",
+    "valet_type",
+    "service_type",
+    "start_time",
+)
+
+
+def _json_safe_coord(value):
+    """Cast Decimal/str coords to float for JSONField; None stays None."""
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _detailer_payload_missing_fields(payload: dict) -> list[str]:
+    """Return names of required crew fields that are missing or blank."""
+    missing = []
+    for key in _REQUIRED_DETAILER_FIELDS:
+        val = payload.get(key) if isinstance(payload, dict) else None
+        if val is None or (isinstance(val, str) and not val.strip()):
+            missing.append(key)
+    return missing
+
+
+def resolve_detailer_booking_payload(booking_data, user, booking_reference, client_payload=None):
+    """
+    Always rebuild the detailer payload on the server, then fill any non-critical
+    extras from the client. Server values win for required crew fields.
+
+    Raises:
+        ValueError: When required fields are still missing after the merge.
+    """
+    server = build_detailer_payload_from_booking_data(booking_data, user, booking_reference)
+    if not server:
+        raise ValueError("Could not build detailer booking data")
+    merged = dict(server)
+    if isinstance(client_payload, dict) and client_payload:
+        for key, value in client_payload.items():
+            if key in _REQUIRED_DETAILER_FIELDS:
+                continue
+            if key in ("latitude", "longitude"):
+                continue
+            if value is None or value == "":
+                continue
+            if key not in merged or merged.get(key) in (None, "", []):
+                merged[key] = value
+    missing = _detailer_payload_missing_fields(merged)
+    if missing:
+        raise ValueError(
+            "Incomplete detailer booking data: missing " + ", ".join(missing)
+        )
+    return merged
+
+
+def expected_charge_cents(user, booking_data: dict) -> int:
+    """
+    Server-authoritative Stripe amount in cents for a booking checkout.
+
+    Never returns a negative value. Voucher and complimentary paths are handled
+    by their validators; this covers the standard (and bulk) charge paths.
+    """
+    if isinstance(booking_data, dict) and booking_data.get("is_bulk") is True:
+        payable, _applied = expected_bulk_payable_from_booking_data(user, booking_data)
+        cents = int((payable * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        return max(0, cents)
+
+    if booking_data.get("winner_voucher_id") or booking_data.get("gift_voucher_id"):
+        from main.services.booking_quote import apply_server_pre_voucher_total
+        from main.models import GiftVoucher, WinnerVoucher
+
+        pre_total = apply_server_pre_voucher_total(user, booking_data)
+        discount = Decimal("0")
+        winner_id = booking_data.get("winner_voucher_id")
+        gift_id = booking_data.get("gift_voucher_id")
+        try:
+            if winner_id:
+                voucher = WinnerVoucher.objects.get(pk=winner_id)
+                discount = compute_winner_discount(voucher, pre_total)
+            elif gift_id:
+                voucher = GiftVoucher.objects.get(pk=gift_id)
+                discount = compute_gift_discount(voucher, pre_total)
+        except (WinnerVoucher.DoesNotExist, GiftVoucher.DoesNotExist) as exc:
+            raise ValueError("Invalid voucher") from exc
+        return max(0, amount_due_cents(pre_total, discount))
+
+    expected = expected_breakdown_from_booking_data(user, booking_data)
+    total = Decimal(str(expected["total"]))
+    cents = int((total * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    return max(0, cents)
+
+
+def _payment_owned_by_user(user, *, booking_reference=None, payment_intent_id=None) -> bool:
+    """True when the booking or PaymentIntent belongs to ``user``."""
+    if user is None or not getattr(user, "is_authenticated", False):
+        return False
+    if booking_reference:
+        if BookedAppointment.objects.filter(
+            booking_reference=booking_reference, user=user
+        ).exists():
+            return True
+        if PendingBooking.objects.filter(
+            booking_reference=booking_reference, user=user
+        ).exists():
+            return True
+        if PaymentTransaction.objects.filter(
+            booking_reference=booking_reference, user=user
+        ).exists():
+            return True
+    if payment_intent_id:
+        if PendingBooking.objects.filter(
+            stripe_payment_intent_id=payment_intent_id, user=user
+        ).exists():
+            return True
+        txn = (
+            PaymentTransaction.objects.filter(stripe_payment_intent_id=payment_intent_id)
+            .select_related("booking", "bulk_order")
+            .first()
+        )
+        if txn is None:
+            return False
+        if txn.user_id == user.id:
+            return True
+        if txn.booking_id and txn.booking.user_id == user.id:
+            return True
+        if txn.bulk_order_id and getattr(txn.bulk_order, "user_id", None) == user.id:
+            return True
+    return False
+
+
+def is_detailer_validation_failure(error_message) -> bool:
+    """True when crew rejected the payload shape (not a real slot conflict)."""
+    text = str(error_message or "").lower()
+    markers = (
+        "booking_date",
+        "valet_type",
+        "required",
+        "missing",
+        "incomplete",
+        "keyerror",
+        "invalid",
+        "validation",
+    )
+    return any(m in text for m in markers)
+
 
 
 def _stripe_nested_id(value):
@@ -328,11 +480,14 @@ def create_booking_from_pending(pending_booking):
                 pass
 
     # Calculate amounts (pre_voucher_total_amount = full service total stored on appointment when voucher used)
+    from main.pricing import VAT_RATE, VAT_RATE_PERCENT
+
     subtotal_amount = booking_data.get('subtotal_amount')
     vat_amount = booking_data.get('vat_amount')
-    vat_rate = booking_data.get('vat_rate', 23.00)
+    vat_rate = booking_data.get('vat_rate', float(VAT_RATE_PERCENT))
     pre_voucher_total = booking_data.get('pre_voucher_total_amount')
     total_amount = booking_data.get('total_amount')
+    _default_vat_fraction = float(VAT_RATE)
 
     if pre_voucher_total is not None:
         try:
@@ -340,12 +495,12 @@ def create_booking_from_pending(pending_booking):
         except (TypeError, ValueError):
             total_amount = 0
         if subtotal_amount is None or vat_amount is None:
-            vat_rate_decimal = vat_rate / 100 if vat_rate else 0.23
+            vat_rate_decimal = vat_rate / 100 if vat_rate else _default_vat_fraction
             subtotal_amount = total_amount / (1 + vat_rate_decimal)
             vat_amount = total_amount - subtotal_amount
     elif subtotal_amount is None or vat_amount is None:
         if total_amount:
-            vat_rate_decimal = vat_rate / 100 if vat_rate else 0.23
+            vat_rate_decimal = vat_rate / 100 if vat_rate else _default_vat_fraction
             subtotal_amount = total_amount / (1 + vat_rate_decimal)
             vat_amount = total_amount - subtotal_amount
         else:
@@ -466,8 +621,8 @@ def build_detailer_payload_from_booking_data(booking_data, user, booking_referen
                 'post_code': getattr(address, 'post_code', None) or '',
                 'city': address.city or '',
                 'country': address.country or '',
-                'latitude': address.latitude,
-                'longitude': address.longitude,
+                'latitude': _json_safe_coord(address.latitude),
+                'longitude': _json_safe_coord(address.longitude),
             }
         except (Address.DoesNotExist, ValueError):
             try:
@@ -477,8 +632,8 @@ def build_detailer_payload_from_booking_data(booking_data, user, booking_referen
                     'post_code': getattr(branch, 'postcode', None) or getattr(branch, 'post_code', None) or '',
                     'city': branch.city or '',
                     'country': branch.country or '',
-                    'latitude': branch.latitude,
-                    'longitude': branch.longitude,
+                    'latitude': _json_safe_coord(branch.latitude),
+                    'longitude': _json_safe_coord(branch.longitude),
                 }
             except (Branch.DoesNotExist, ValueError, TypeError):
                 addr = {'address': '', 'post_code': '', 'city': '', 'country': '', 'latitude': None, 'longitude': None}
@@ -488,8 +643,8 @@ def build_detailer_payload_from_booking_data(booking_data, user, booking_referen
             'post_code': address_obj.get('post_code', '') or address_obj.get('postcode', ''),
             'city': address_obj.get('city', ''),
             'country': address_obj.get('country', ''),
-            'latitude': address_obj.get('latitude'),
-            'longitude': address_obj.get('longitude'),
+            'latitude': _json_safe_coord(address_obj.get('latitude')),
+            'longitude': _json_safe_coord(address_obj.get('longitude')),
         }
     else:
         addr = {'address': '', 'post_code': '', 'city': '', 'country': '', 'latitude': None, 'longitude': None}
@@ -498,8 +653,18 @@ def build_detailer_payload_from_booking_data(booking_data, user, booking_referen
     vehicle = booking_data.get('vehicle') if isinstance(booking_data.get('vehicle'), dict) else {}
     valet_type = booking_data.get('valet_type')
     valet_type_name = valet_type.get('name', '') if isinstance(valet_type, dict) else ''
+    if not valet_type_name and isinstance(valet_type, dict) and valet_type.get('id'):
+        try:
+            valet_type_name = ValetType.objects.get(id=valet_type['id']).name or ''
+        except (ValetType.DoesNotExist, ValueError, TypeError):
+            valet_type_name = ''
     service_type = booking_data.get('service_type')
     service_type_name = service_type.get('name', '') if isinstance(service_type, dict) else ''
+    if not service_type_name and isinstance(service_type, dict) and service_type.get('id'):
+        try:
+            service_type_name = ServiceType.objects.get(id=service_type['id']).name or ''
+        except (ServiceType.DoesNotExist, ValueError, TypeError):
+            service_type_name = ''
 
     # Addons: list of names
     addons_raw = booking_data.get('addons', [])
@@ -570,8 +735,8 @@ def build_detailer_payload_from_booking_data(booking_data, user, booking_referen
         'city': (addr.get('city') or '').strip(),
         'postcode': addr.get('post_code', '') or addr.get('postcode', ''),
         'country': (addr.get('country') or '').strip(),
-        'latitude': addr.get('latitude'),
-        'longitude': addr.get('longitude'),
+        'latitude': _json_safe_coord(addr.get('latitude')),
+        'longitude': _json_safe_coord(addr.get('longitude')),
         'valet_type': valet_type_name,
         'addons': addon_names,
         'special_instructions': booking_data.get('special_instructions', '') or '',
@@ -851,15 +1016,20 @@ def try_create_booking_on_detailer(pending_booking, request_id=None):
     import requests
     from main.utils.detailer_client import detailer_request_headers
 
-    detailer_data = pending_booking.detailer_booking_data
-    if not detailer_data or not isinstance(detailer_data, dict):
-        detailer_data = build_detailer_payload_from_booking_data(
+    try:
+        detailer_data = resolve_detailer_booking_payload(
             pending_booking.booking_data,
             pending_booking.user,
             pending_booking.booking_reference,
+            client_payload=pending_booking.detailer_booking_data,
         )
-    if not detailer_data:
-        return (False, "No detailer payload")
+    except ValueError as exc:
+        logger.warning(
+            "detailer.payload_invalid ref=%s error=%s",
+            pending_booking.booking_reference,
+            exc,
+        )
+        return (False, str(exc))
 
     import time
     from main.utils.observability import log_timed, new_request_id
@@ -1454,17 +1624,57 @@ class PaymentView(APIView):
                 # Guest wizard cannot opt into loyalty/complimentary/bulk; vouchers are allowed.
                 booking_data = sanitize_guest_booking_data(booking_data)
 
-            amount = request.data.get('amount', 0)
+            try:
+                amount = int(request.data.get('amount', 0) or 0)
+            except (TypeError, ValueError):
+                return Response(
+                    {'error': 'amount must be an integer number of cents.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if amount < 0:
+                logger.warning(
+                    "payment.amount_negative user=%s ref=%s amount=%s",
+                    user.id,
+                    booking_reference,
+                    amount,
+                )
+                return Response(
+                    {'error': 'Payment amount cannot be negative.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             if amount == 0:
                 ta = booking_data.get('total_amount', 0)
                 if ta:
-                    amount = int(float(ta) * 100)
+                    try:
+                        amount = int(float(ta) * 100)
+                    except (TypeError, ValueError):
+                        amount = 0
+                    if amount < 0:
+                        return Response(
+                            {'error': 'Payment amount cannot be negative.'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
+            def _server_detailer_payload():
+                try:
+                    return resolve_detailer_booking_payload(
+                        booking_data, user, booking_reference, client_payload=detailer_booking_data
+                    )
+                except ValueError as exc:
+                    logger.warning(
+                        "payment.detailer_payload_invalid user=%s ref=%s reason=%s",
+                        user.id,
+                        booking_reference,
+                        exc,
+                    )
+                    raise
 
             if amount == 0:
                 winner_vid = booking_data.get('winner_voucher_id')
                 if winner_vid:
                     try:
                         validate_winner_voucher_for_payment(user, booking_data, 0)
+                        detailer_payload = _server_detailer_payload()
                     except ValueError as e:
                         return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
                     expires_at = timezone.now() + timedelta(hours=24)
@@ -1472,7 +1682,7 @@ class PaymentView(APIView):
                         booking_reference,
                         user,
                         booking_data,
-                        detailer_booking_data or build_detailer_payload_from_booking_data(booking_data, user, booking_reference),
+                        detailer_payload,
                         expires_at,
                     )
                     if duplicate_response is not None:
@@ -1507,6 +1717,7 @@ class PaymentView(APIView):
                 if gift_vid:
                     try:
                         validate_gift_voucher_for_payment(user, booking_data, 0)
+                        detailer_payload = _server_detailer_payload()
                     except ValueError as e:
                         return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
                     expires_at = timezone.now() + timedelta(hours=24)
@@ -1514,7 +1725,7 @@ class PaymentView(APIView):
                         booking_reference,
                         user,
                         booking_data,
-                        detailer_booking_data or build_detailer_payload_from_booking_data(booking_data, user, booking_reference),
+                        detailer_payload,
                         expires_at,
                     )
                     if duplicate_response is not None:
@@ -1557,12 +1768,16 @@ class PaymentView(APIView):
                         err_fin = validate_booking_financials(user, booking_data)
                         if err_fin:
                             return Response({'error': err_fin}, status=status.HTTP_400_BAD_REQUEST)
+                        try:
+                            detailer_payload = _server_detailer_payload()
+                        except ValueError as e:
+                            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
                         expires_at = timezone.now() + timedelta(hours=24)
                         pending_booking, duplicate_response = _create_pending_booking_idempotent(
                             booking_reference,
                             user,
                             booking_data,
-                            detailer_booking_data or build_detailer_payload_from_booking_data(booking_data, user, booking_reference),
+                            detailer_payload,
                             expires_at,
                         )
                         if duplicate_response is not None:
@@ -1584,6 +1799,11 @@ class PaymentView(APIView):
                                     booking_reference,
                                 )
                         pending_booking.delete()
+                        logger.info(
+                            "payment.free_booking ref=%s user=%s source=complimentary amount_cents=0",
+                            booking_reference,
+                            user.id,
+                        )
                         return Response({
                             'free_booking': True,
                             'booking_reference': booking_reference,
@@ -1640,18 +1860,31 @@ class PaymentView(APIView):
                 err_fin = validate_booking_financials(user, booking_data)
                 if err_fin:
                     return Response({'error': err_fin}, status=status.HTTP_400_BAD_REQUEST)
-                if isinstance(booking_data, dict) and booking_data.get('is_bulk') is True:
-                    payable, _applied = expected_bulk_payable_from_booking_data(user, booking_data)
-                    expected_cents = int((payable * Decimal("100")).quantize(Decimal("1")))
-                    if abs(int(amount) - expected_cents) > 2:
-                        return Response(
-                            {'error': 'Payment amount does not match the balance due. Refresh and try again.'},
-                            status=status.HTTP_400_BAD_REQUEST,
-                        )
+                expected_cents = expected_charge_cents(user, booking_data)
                 validate_winner_voucher_for_payment(user, booking_data, int(amount))
                 validate_gift_voucher_for_payment(user, booking_data, int(amount))
             except ValueError as e:
                 return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+            if abs(int(amount) - int(expected_cents)) > 2:
+                logger.warning(
+                    "payment.amount_mismatch user=%s ref=%s amount=%s expected_cents=%s",
+                    user.id,
+                    booking_reference,
+                    amount,
+                    expected_cents,
+                )
+                return Response(
+                    {'error': 'Payment amount does not match the balance due. Refresh and try again.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            # Always charge the server quote (client amount already matched within tolerance).
+            amount = int(expected_cents)
+            if amount <= 0:
+                return Response(
+                    {'error': 'Amount is required'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
             # Branch spend leash: block branch admins over limit before creating PaymentIntent
             if user.is_branch_admin:
@@ -1675,7 +1908,10 @@ class PaymentView(APIView):
             is_bulk = isinstance(booking_data, dict) and booking_data.get('is_bulk') is True
             detailer_payload = None
             if not is_bulk:
-                detailer_payload = detailer_booking_data or build_detailer_payload_from_booking_data(booking_data, user, booking_reference)
+                try:
+                    detailer_payload = _server_detailer_payload()
+                except ValueError as e:
+                    return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
             expires_at = timezone.now() + timedelta(hours=24)
             pending_booking = PendingBooking.objects.create(
                 booking_reference=booking_reference,
@@ -1734,6 +1970,14 @@ class PaymentView(APIView):
             ephemeral_key = stripe.EphemeralKey.create(
                 customer=customer.id,
                 stripe_version='2022-11-15',
+            )
+
+            logger.info(
+                "payment.sheet_created ref=%s pi=%s amount=%s user=%s",
+                booking_reference,
+                payment_intent.id,
+                amount,
+                user.id,
             )
             
             return Response({
@@ -2377,7 +2621,7 @@ class PaymentView(APIView):
 
     def get_refund_status(self, request):
         """
-        List refund records for a booking (support / dispute resolution).
+        List refund records for a booking owned by the authenticated user.
 
         Args:
             request.data or query: booking_reference.
@@ -2386,11 +2630,24 @@ class PaymentView(APIView):
             Response: 200 with booking_reference and refunds list; 404 if booking not found.
         """
         try:
-            booking_reference = request.data.get('booking_reference')
-            booking = BookedAppointment.objects.get(booking_reference=booking_reference)
-            
+            booking_reference = (
+                request.data.get('booking_reference')
+                or request.query_params.get('booking_reference')
+            )
+            if not booking_reference:
+                return Response(
+                    {'error': 'booking_reference is required'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            booking = BookedAppointment.objects.filter(
+                booking_reference=booking_reference,
+                user=request.user,
+            ).first()
+            if booking is None:
+                return Response({'error': 'Booking not found'}, status=status.HTTP_404_NOT_FOUND)
+
             refunds = RefundRecord.objects.filter(booking=booking).order_by('-created_at')
-            
+
             refund_data = []
             for refund in refunds:
                 refund_data.append({
@@ -2399,21 +2656,19 @@ class PaymentView(APIView):
                     'status': refund.status,
                     'stripe_refund_id': refund.stripe_refund_id,
                     'failure_reason': refund.failure_reason,
-                    'admin_notes': refund.admin_notes,
                     'dispute_resolved': refund.dispute_resolved,
                     'created_at': refund.created_at,
                     'processed_at': refund.processed_at
                 })
-            
+
             return Response({
                 'booking_reference': booking_reference,
                 'refunds': refund_data
             }, status=status.HTTP_200_OK)
-            
-        except BookedAppointment.DoesNotExist:
-            return Response({'error': 'Booking not found'}, status=status.HTTP_404_NOT_FOUND)
+
         except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            logger.exception("get_refund_status failed")
+            return Response({'error': 'Unable to load refund status'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 ############################
@@ -2426,6 +2681,9 @@ class PaymentView(APIView):
         tips, and reschedule_fee transactions (any succeeded PaymentTransaction with this intent id).
         Also reports refunded_slot_unavailable when detailer rejected the slot after charge.
 
+        Authenticated callers must own the PaymentIntent. Guest/valet wrappers may call
+        this method with an anonymous request after their own ownership gate.
+
         Args:
             request.data: payment_intent_id (required).
 
@@ -2436,13 +2694,22 @@ class PaymentView(APIView):
             payment_intent_id = request.data.get('payment_intent_id')
             if not payment_intent_id:
                 return Response({'error': 'payment_intent_id is required'}, status=status.HTTP_400_BAD_REQUEST)
-            
+
+            # Authenticated customers may only poll their own PaymentIntents (IDOR guard).
+            # Guest/valet public wrappers call this with AnonymousUser after their own checks.
+            if getattr(request.user, 'is_authenticated', False):
+                if not _payment_owned_by_user(request.user, payment_intent_id=payment_intent_id):
+                    return Response({
+                        'confirmed': False,
+                        'payment_intent_id': payment_intent_id,
+                    }, status=status.HTTP_200_OK)
+
             # Check if PaymentTransaction exists for this payment intent
             payment_transaction = PaymentTransaction.objects.filter(
                 stripe_payment_intent_id=payment_intent_id,
                 status='succeeded'
             ).first()
-            
+
             if payment_transaction:
                 booking = payment_transaction.booking
                 bulk_order = payment_transaction.bulk_order
@@ -2503,14 +2770,15 @@ class PaymentView(APIView):
                 'confirmed': False,
                 'payment_intent_id': payment_intent_id,
             }, status=status.HTTP_200_OK)
-            
+
         except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            logger.exception("confirm_payment_intent failed")
+            return Response({'error': 'Unable to confirm payment'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
     def check_payment_status(self, request):
         """
-        Check payment status by payment_intent_id or booking_reference (debugging / client poll).
+        Check payment status by payment_intent_id or booking_reference for the authenticated owner.
 
         Args:
             request.data: payment_intent_id and/or booking_reference (one required).
@@ -2520,16 +2788,28 @@ class PaymentView(APIView):
                 pending bookings refunded after slot conflict; 404 if booking not found.
         """
         try:
-            booking_reference = request.data.get('booking_reference')
-            payment_intent_id = request.data.get('payment_intent_id')
-            
+            booking_reference = (
+                request.data.get('booking_reference')
+                or request.query_params.get('booking_reference')
+            )
+            payment_intent_id = (
+                request.data.get('payment_intent_id')
+                or request.query_params.get('payment_intent_id')
+            )
+
             # If payment_intent_id is provided, check by that first (works before booking exists)
             if payment_intent_id:
+                if not _payment_owned_by_user(request.user, payment_intent_id=payment_intent_id):
+                    return Response({
+                        'payment_intent_id': payment_intent_id,
+                        'has_payment': False,
+                        'payment_status': 'not_found',
+                    }, status=status.HTTP_200_OK)
                 payment_transaction = PaymentTransaction.objects.filter(
                     stripe_payment_intent_id=payment_intent_id,
                     transaction_type='payment'
                 ).first()
-                
+
                 if payment_transaction:
                     return Response({
                         'payment_intent_id': payment_intent_id,
@@ -2543,6 +2823,7 @@ class PaymentView(APIView):
                 pending = PendingBooking.objects.filter(
                     stripe_payment_intent_id=payment_intent_id,
                     slot_conflict_refunded_at__isnull=False,
+                    user=request.user,
                 ).first()
                 if pending:
                     return Response({
@@ -2555,19 +2836,24 @@ class PaymentView(APIView):
                     'has_payment': False,
                     'payment_status': 'not_found',
                 }, status=status.HTTP_200_OK)
-            
+
             # Fall back to booking_reference lookup
             if not booking_reference:
                 return Response({'error': 'booking_reference or payment_intent_id is required'}, status=status.HTTP_400_BAD_REQUEST)
-            
-            booking = BookedAppointment.objects.get(booking_reference=booking_reference)
-            
+
+            booking = BookedAppointment.objects.filter(
+                booking_reference=booking_reference,
+                user=request.user,
+            ).first()
+            if booking is None:
+                return Response({'error': 'Booking not found'}, status=status.HTTP_404_NOT_FOUND)
+
             # Check for payment transactions
             payment_transactions = PaymentTransaction.objects.filter(
                 booking=booking,
                 transaction_type='payment'
             ).order_by('-created_at')
-            
+
             payment_data = []
             for transaction in payment_transactions:
                 payment_data.append({
@@ -2579,7 +2865,7 @@ class PaymentView(APIView):
                     'created_at': transaction.created_at,
                     'processed_at': transaction.processed_at
                 })
-            
+
             return Response({
                 'booking_reference': booking_reference,
                 'booking_id': booking.id,
@@ -2588,11 +2874,10 @@ class PaymentView(APIView):
                 'payment_transactions': payment_data,
                 'successful_payments': payment_transactions.filter(status='succeeded').count()
             }, status=status.HTTP_200_OK)
-            
-        except BookedAppointment.DoesNotExist:
-            return Response({'error': 'Booking not found'}, status=status.HTTP_404_NOT_FOUND)
+
         except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            logger.exception("check_payment_status failed")
+            return Response({'error': 'Unable to check payment status'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 @method_decorator(
@@ -2694,6 +2979,10 @@ class StripeWebhookView(APIView):
                     # Guest checkout: account, car, and booking are created only after payment.
                     if metadata.get('type') == 'guest_booking':
                         return self._handle_guest_booking_payment_intent(payment_intent, metadata)
+
+                    if metadata.get('type') == 'valet_booking':
+                        from main.services.valet_checkout import respond_to_valet_payment
+                        return respond_to_valet_payment(payment_intent, metadata)
 
                     # Client tip for a completed booking.
                     if metadata.get('type') == 'tip':
@@ -2868,7 +3157,7 @@ class StripeWebhookView(APIView):
                 payment_intent = event['data']['object']
                 metadata = payment_intent.get('metadata', {})
                 # No account was created for an unpaid guest checkout.
-                if metadata.get('type') == 'guest_booking':
+                if metadata.get('type') in ('guest_booking', 'valet_booking'):
                     return Response({'status': 'guest payment failed'}, status=status.HTTP_200_OK)
                 pending_booking_id = metadata.get('pending_booking_id')
                 

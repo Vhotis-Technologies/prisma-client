@@ -3,6 +3,7 @@
  */
 import React, { createContext, useContext } from "react";
 import { InteractionManager } from "react-native";
+import * as Linking from "expo-linking";
 import * as SecureStore from "expo-secure-store";
 import { useAlertContext } from "./AlertContext";
 import { useAppDispatch, AppDispatch } from "../store/main_store";
@@ -77,7 +78,10 @@ const AuthContextProvider = ({ children }: { children: React.ReactNode }) => {
         dispatch(setAccessToken(storedAccess));
         dispatch(setRefreshToken(storedRefresh));
         dispatch(setIsAuthenticated(true));
-        router.replace("/main/dashboard/DashboardScreen" as any);
+        const initialUrl = await Linking.getInitialURL();
+        if (!initialUrl || !initialUrl.includes("/v/")) {
+          router.replace("/main/dashboard/DashboardScreen" as any);
+        }
       }
     };
     reauthenticateUser();

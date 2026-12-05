@@ -352,12 +352,16 @@ class GuestBookingView(APIView):
             }
             for add_on in AddOns.objects.all().order_by("price")
         ]
+        from main.pricing import public_pricing_constants
+
         return Response(
             {
                 "services": services,
                 "valets": valets,
                 "add_ons": add_ons,
-                "suv_surcharge_percent": float(suv_surcharge_percent()),
+                **public_pricing_constants(
+                    suv_surcharge_percent=float(suv_surcharge_percent()),
+                ),
             },
             status=status.HTTP_200_OK,
         )

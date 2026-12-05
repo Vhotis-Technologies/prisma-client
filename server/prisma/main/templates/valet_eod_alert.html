@@ -1,0 +1,14 @@
+{% extends "base_email.html" %}
+{% block title %}Valet day still open{% endblock %}
+
+{% block content %}
+<div class="greeting">Valet day still open</div>
+<div class="intro-text">
+  {{ venue_name }} on {{ on_date }} ended more than an hour ago, and these bookings are not completed:
+</div>
+<ul>
+  {% for reference in references %}
+  <li>{{ reference }}</li>
+  {% endfor %}
+</ul>
+{% endblock %}

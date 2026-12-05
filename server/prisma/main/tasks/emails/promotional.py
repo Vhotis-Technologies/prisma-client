@@ -1,11 +1,12 @@
 """Celery task: activity-bonus promotional email via Microsoft Graph."""
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from django.template.loader import render_to_string
 from main.utils.graph_mail import send_mail as graph_send_mail
 
 
-@shared_task
-def send_promotional_email(user_email, customer_name):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_promotional_email(self, user_email, customer_name):
     """
     Send the 10% activity-bonus promotional email (3 washes in 30 days).
 
@@ -24,4 +25,8 @@ def send_promotional_email(user_email, customer_name):
         graph_send_mail(subject, html_message, user_email)
         return f"Promotional email sent successfully to {user_email}"
     except Exception as e:
-        return f"Failed to send promotional email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_promotional_email",
+        )

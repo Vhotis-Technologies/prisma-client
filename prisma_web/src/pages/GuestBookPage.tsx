@@ -599,6 +599,7 @@ export default function GuestBookPage() {
         complimentarySource: null,
         voucher,
         bookingReference,
+        pricing: quote,
       });
       const data = await createGuestPaymentSheet({
         name: contactName.trim(),
@@ -718,7 +719,7 @@ export default function GuestBookPage() {
                   {lookupBusy ? "Looking up…" : "Look up"}
                 </button>
                 <button type="button" className="btn btn-ghost" onClick={showManualEntry}>
-                  Enter details by hand
+                  Enter details manually
                 </button>
               </div>
             </>

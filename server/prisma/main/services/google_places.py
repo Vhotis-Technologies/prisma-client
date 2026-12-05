@@ -49,6 +49,7 @@ def autocomplete(
     latitude: float | None = None,
     longitude: float | None = None,
     radius: int = 50_000,
+    components: str = "",
 ) -> dict[str, Any]:
     """
     Proxy Places Autocomplete.
@@ -61,6 +62,9 @@ def autocomplete(
         return {"predictions": [], "status": "ZERO_RESULTS"}
 
     params: dict[str, Any] = {"input": cleaned}
+    components = (components or "").strip()
+    if components:
+        params["components"] = components
     if latitude is not None and longitude is not None:
         params["location"] = f"{latitude},{longitude}"
         params["radius"] = max(1, min(int(radius), 200_000))

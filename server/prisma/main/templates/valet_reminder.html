@@ -1,0 +1,26 @@
+{% extends "base_email.html" %}
+{% block title %}Valet reminder – Prisma Car Care{% endblock %}
+
+{% block content %}
+<div class="greeting">Hello {{ customer_name }},</div>
+<div class="intro-text">
+  Your venue valet is {{ when_label }} at {{ venue_name }}.
+  Leave the car parked. No keys are needed.
+  {% if bay_instructions %}
+  <br /><br />{{ bay_instructions }}
+  {% endif %}
+</div>
+<div class="details-card">
+  <div class="details-title">Slot</div>
+  <div class="details-grid">
+    <div class="detail-row">
+      <div class="detail-item detail-label">When</div>
+      <div class="detail-item detail-value">{{ appointment_date }} {{ start_time }}</div>
+    </div>
+    <div class="detail-row">
+      <div class="detail-item detail-label">Reference</div>
+      <div class="detail-item detail-value">{{ booking_reference }}</div>
+    </div>
+  </div>
+</div>
+{% endblock %}

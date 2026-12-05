@@ -3,14 +3,15 @@ Scheduled Celery tasks: service reminders, 6h email reminders, promotion expiry,
 loyalty decay, pending-booking cleanup, and transfer expiration.
 """
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from datetime import timedelta
 from django.utils import timezone
 
 from main.tasks.notifications.push import send_push_notification
 
 
-@shared_task(name='main.tasks.send_service_reminders')
-def send_service_reminders():
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name='main.tasks.send_service_reminders')
+def send_service_reminders(self):
     """
     Push ~30 minutes before confirmed appointments (single and bulk).
 
@@ -86,11 +87,15 @@ def send_service_reminders():
         )
 
     except Exception as e:
-        return f"Failed to send service reminder: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_service_reminders",
+        )
 
 
-@shared_task(name='main.tasks.send_six_hour_booking_reminder_emails')
-def send_six_hour_booking_reminder_emails():
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name='main.tasks.send_six_hour_booking_reminder_emails')
+def send_six_hour_booking_reminder_emails(self):
     """
     Email clients ~6 hours before appointment start (10-minute send window).
 
@@ -197,8 +202,8 @@ def send_six_hour_booking_reminder_emails():
     )
 
 
-@shared_task(name='main.tasks.send_promotion_expiration')
-def send_promotion_expiration():
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name='main.tasks.send_promotion_expiration')
+def send_promotion_expiration(self):
     """
     Notify users whose active promotions expire within the next calendar day.
 
@@ -245,11 +250,15 @@ def send_promotion_expiration():
         return f"Promotion expiration notifications processed: {notifications_sent} push notifications sent for {expiring_promotions.count()} expiring promotions"
 
     except Exception as e:
-        return f"Failed to send promotion expiration notifications: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="start_dt",
+        )
 
 
-@shared_task(name='main.tasks.check_loyalty_decay')
-def check_loyalty_decay():
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name='main.tasks.check_loyalty_decay')
+def check_loyalty_decay(self):
     """
     Reset B2C loyalty to bronze when last completed booking was 60+ days ago.
 
@@ -299,11 +308,15 @@ def check_loyalty_decay():
         return f"Reset {reset_count} inactive loyalty accounts"
 
     except Exception as e:
-        return f"Failed to check loyalty decay: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="start_dt",
+        )
 
 
-@shared_task(name='main.tasks.cleanup_expired_pending_bookings')
-def cleanup_expired_pending_bookings():
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name='main.tasks.cleanup_expired_pending_bookings')
+def cleanup_expired_pending_bookings(self):
     """
     Delete ``PendingBooking`` rows past ``expires_at`` with pending or failed payment.
 
@@ -323,11 +336,15 @@ def cleanup_expired_pending_bookings():
 
         return f"Cleaned up {count} expired pending bookings"
     except Exception as e:
-        return f"Failed to cleanup expired pending bookings: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="start_dt",
+        )
 
 
-@shared_task(name='main.tasks.expire_old_transfers')
-def expire_old_transfers():
+@shared_task(bind=True, max_retries=3, default_retry_delay=30, name='main.tasks.expire_old_transfers')
+def expire_old_transfers(self):
     """
     Mark pending ``VehicleTransfer`` rows as expired when past ``expires_at``.
 
@@ -361,4 +378,8 @@ def expire_old_transfers():
 
         return f"Expired {count} transfer requests"
     except Exception as e:
-        return f"Failed to expire old transfers: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="start_dt",
+        )

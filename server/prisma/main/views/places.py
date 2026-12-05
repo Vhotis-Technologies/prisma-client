@@ -70,6 +70,7 @@ class PlacesView(APIView):
                 latitude=lat,
                 longitude=lng,
                 radius=radius_int,
+                components=request.query_params.get("components", ""),
             )
         except ValueError as exc:
             return Response(

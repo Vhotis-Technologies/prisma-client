@@ -5,8 +5,14 @@ Celery task for Expo push notifications to mobile clients.
 normalizes payload values to strings (Expo requirement), and publishes via
 ``exponent_server_sdk``.
 """
+import logging
+
 from celery import shared_task
 from exponent_server_sdk import PushClient, PushMessage
+
+from main.tasks.celery_helpers import fail_and_retry
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_push_data(type_or_data, title, message):
@@ -30,8 +36,26 @@ def _normalize_push_data(type_or_data, title, message):
     return data
 
 
-@shared_task
-def send_push_notification(user_id, title, message, type):
+def _clear_invalid_token(user, response) -> None:
+    """Clear ``notification_token`` when Expo reports the device is gone."""
+    try:
+        errors = []
+        data = getattr(response, "data", None)
+        if isinstance(data, dict):
+            details = data.get("details") or data.get("error")
+            if details:
+                errors.append(str(details))
+        text = " ".join(errors).lower()
+        if "devicenotregistered" in text or "not registered" in text:
+            user.notification_token = None
+            user.save(update_fields=["notification_token"])
+            logger.info("push_token_cleared user_id=%s reason=DeviceNotRegistered", user.id)
+    except Exception:
+        logger.exception("push_token_clear_failed user_id=%s", getattr(user, "id", None))
+
+
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_push_notification(self, user_id, title, message, type):
     """
     Send a single Expo push notification to one user asynchronously.
 
@@ -42,7 +66,7 @@ def send_push_notification(user_id, title, message, type):
         type: Either a type string or dict merged into push data.
 
     Returns:
-        str: Human-readable success or failure reason (Celery result).
+        str: Human-readable success or skip reason (Celery result).
     """
     try:
         from main.models import User
@@ -69,12 +93,31 @@ def send_push_notification(user_id, title, message, type):
         if response is not None:
             validate = getattr(response, "validate_response", None)
             if callable(validate):
-                validate()
+                try:
+                    validate()
+                except Exception as exc:
+                    _clear_invalid_token(user, response)
+                    raise
 
         if response and hasattr(response, "data") and response.data:
             return f"Push notification sent successfully to user {user_id}"
+        logger.warning("push_invalid_response user_id=%s", user_id)
         return f"Push notification failed for user {user_id}: Invalid response"
 
-    except Exception as e:
-        error_msg = f"Failed to send push notification to user {user_id}: {str(e)}"
-        return error_msg
+    except Exception as exc:
+        from main.models import User
+
+        # DeviceNotRegistered is final — clear token, do not retry forever.
+        msg = str(exc).lower()
+        if "devicenotregistered" in msg or "notregistered" in msg:
+            try:
+                u = User.objects.filter(id=user_id).first()
+                if u and u.notification_token:
+                    u.notification_token = None
+                    u.save(update_fields=["notification_token"])
+            except Exception:
+                logger.exception("push_token_clear_failed user_id=%s", user_id)
+            logger.warning("push_failed_final user_id=%s reason=DeviceNotRegistered", user_id)
+            return f"Push notification not sent: device not registered for user {user_id}"
+
+        fail_and_retry(self, exc, task_name="send_push_notification", user_id=user_id)

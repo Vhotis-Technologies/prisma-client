@@ -1,12 +1,13 @@
 """Celery tasks: vehicle transfer request / approved / rejected emails."""
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from django.conf import settings
 from django.template.loader import render_to_string
 from main.utils.graph_mail import send_mail as graph_send_mail
 
 
-@shared_task
-def send_transfer_request_email(transfer_id, owner_email, requester_name, vehicle_registration):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_transfer_request_email(self, transfer_id, owner_email, requester_name, vehicle_registration):
     """
     Email the current owner to approve or reject a vehicle transfer.
 
@@ -46,11 +47,15 @@ def send_transfer_request_email(transfer_id, owner_email, requester_name, vehicl
     except VehicleTransfer.DoesNotExist:
         return f"Transfer {transfer_id} not found"
     except Exception as e:
-        return f"Failed to send transfer request email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_transfer_request_email",
+        )
 
 
-@shared_task
-def send_transfer_approved_email(transfer_id, requester_email, owner_name, vehicle_registration):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_transfer_approved_email(self, transfer_id, requester_email, owner_name, vehicle_registration):
     """
     Email the requester when the owner approves the transfer.
 
@@ -84,11 +89,15 @@ def send_transfer_approved_email(transfer_id, requester_email, owner_name, vehic
     except VehicleTransfer.DoesNotExist:
         return f"Transfer {transfer_id} not found"
     except Exception as e:
-        return f"Failed to send transfer approved email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_transfer_approved_email",
+        )
 
 
-@shared_task
-def send_transfer_rejected_email(transfer_id, requester_email, owner_name, vehicle_registration):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_transfer_rejected_email(self, transfer_id, requester_email, owner_name, vehicle_registration):
     """
     Email the requester when the owner rejects the transfer.
 
@@ -121,4 +130,8 @@ def send_transfer_rejected_email(transfer_id, requester_email, owner_name, vehic
     except VehicleTransfer.DoesNotExist:
         return f"Transfer {transfer_id} not found"
     except Exception as e:
-        return f"Failed to send transfer rejected email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_transfer_rejected_email",
+        )

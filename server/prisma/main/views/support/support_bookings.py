@@ -46,6 +46,7 @@ from main.views.fleet import perform_bulk_order_cancellation, perform_bulk_order
 from main.views.payment import assign_detailers_to_booking
 from main.views.support.support_permission_access import SupportPermissionAccess
 from main.services.guest import guest_booking_support_fields, support_resend_guest_portal_email
+from main.utils.gcs_media import signed_gcs_read_url
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +224,8 @@ def _serialize_bulk_order_summary(bulk_order: BulkOrder, appointments: list) -> 
             a.start_time or datetime.min.time(),
         ),
     )
+    rep_date = getattr(rep, "appointment_date", None)
+    rep_time = getattr(rep, "start_time", None)
     return {
         "kind": "bulk_order",
         "id": str(bulk_order.id),
@@ -230,6 +233,8 @@ def _serialize_bulk_order_summary(bulk_order: BulkOrder, appointments: list) -> 
         "booking_reference": bulk_order.booking_reference,
         "booking_date": _fmt_date(bulk_order.created_at.date()) if bulk_order.created_at else "",
         "appointment_date": _fmt_appointment(rep),
+        "appointment_date_iso": rep_date.isoformat() if rep_date else "",
+        "start_time_hhmm": rep_time.strftime("%H:%M") if rep_time else "",
         "status": _roll_up_bulk_status(appointments),
         "client_name": user.name or "",
         "client_type": _client_type(user),
@@ -373,6 +378,9 @@ def _booking_images(booking: BookedAppointment) -> dict:
     """
     Group job images into before/after × interior/exterior buckets for the support app.
 
+    ``image_url`` is a freshly signed GCS GET URL. Stored rows keep an unsigned
+    or expired link; the ops UI loads that field directly in the browser.
+
     Returns:
         Dict keyed ``{before|after}_images_{interior|exterior}`` → list of image metadata.
     """
@@ -393,7 +401,7 @@ def _booking_images(booking: BookedAppointment) -> dict:
         groups[key].append(
             {
                 "id": numeric_id,
-                "image_url": img.image_url,
+                "image_url": signed_gcs_read_url(img.image_url),
                 "created_at": img.created_at.isoformat() if img.created_at else "",
             }
         )
@@ -409,6 +417,8 @@ def _serialize_booking_summary(booking: BookedAppointment) -> dict:
         "booking_reference": booking.booking_reference,
         "booking_date": _fmt_date(booking.booking_date),
         "appointment_date": _fmt_appointment(booking),
+        "appointment_date_iso": booking.appointment_date.isoformat() if booking.appointment_date else "",
+        "start_time_hhmm": booking.start_time.strftime("%H:%M") if booking.start_time else "",
         "status": _display_status(booking.status),
         "client_name": user.name or "",
         "client_type": _client_type(user),

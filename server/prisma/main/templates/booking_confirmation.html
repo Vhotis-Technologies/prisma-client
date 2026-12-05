@@ -7,7 +7,12 @@
 <div class="intro-text">
   Thank you for choosing Prisma Car Care. Your booking has been confirmed and we're looking forward to giving your vehicle the care it deserves.
   <br /><br />
-  {% if detailer_name %}
+  {% if venue_instructions %}
+  {{ venue_instructions }}
+  {% if vehicle_location_note %}
+  <br />Where you left it: {{ vehicle_location_note }}
+  {% endif %}
+  {% elif detailer_name %}
   Your assigned detailer <strong>{{ detailer_name }}</strong> will arrive at the scheduled time.
   {% else %}
   We will assign a detailer shortly and they will arrive at the scheduled time.
