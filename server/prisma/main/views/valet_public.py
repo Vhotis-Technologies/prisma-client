@@ -8,6 +8,9 @@ Public valet entry. No login.
 """
 from __future__ import annotations
 
+import hashlib
+import logging
+
 from django.utils.decorators import method_decorator
 from django_ratelimit.decorators import ratelimit
 from rest_framework import status
@@ -32,6 +35,22 @@ from main.services.valet_checkout import (
     refund_cache_key,
 )
 from main.utils.ratelimit_helpers import rate_limit_json_response
+
+logger = logging.getLogger(__name__)
+
+
+def _plate_hash(plate: str) -> str:
+    normalized = "".join(ch for ch in str(plate or "").upper() if ch.isalnum())
+    if not normalized:
+        return ""
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
+
+
+def _client_ip(request) -> str:
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
+    if forwarded:
+        return str(forwarded).split(",", 1)[0].strip()
+    return str(request.META.get("REMOTE_ADDR") or "")
 
 
 @method_decorator(
@@ -109,6 +128,7 @@ class ValetPublicView(APIView):
             method="POST",
             increment=True,
         ):
+            logger.warning("valet_checkout_rate_limited ip=%s", _client_ip(request))
             return Response({"error": "Too many checkout attempts. Please try again later."}, status=429)
         body = request.data or {}
         is_suv = body.get("is_suv")
@@ -116,10 +136,26 @@ class ValetPublicView(APIView):
             is_suv = is_suv.lower() in ("1", "true", "yes")
         payload = dict(body)
         payload["is_suv"] = bool(is_suv)
+        plate_hash = _plate_hash(
+            (body.get("vehicle") or {}).get("registration_number")
+            or body.get("registration")
+            or ""
+        )
         try:
             prepared = prepare_checkout(payload)
         except (ValetBookingError, GuestEmailInUse, GuestPlateBlocked, ValueError) as exc:
+            logger.warning(
+                "valet_checkout_prepare_failed reason=%s checkout_id=%s amount_cents=%s booking_ref=%s plate_hash=%s",
+                type(exc).__name__,
+                "",
+                "",
+                "",
+                plate_hash or "-",
+            )
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        checkout_id = prepared["checkout_id"]
+        booking_ref = prepared["booking_reference"]
+        amount_cents = prepared["amount_cents"]
         if prepared["amount_cents"] == 0:
             snapshot = load_checkout(prepared["checkout_id"])
             try:
@@ -127,10 +163,30 @@ class ValetPublicView(APIView):
                 assign_valet_job_now(pending, booking)
             except (ValetBookingError, GuestEmailInUse, GuestPlateBlocked, ValueError) as exc:
                 drop_checkout(prepared["checkout_id"])
+                logger.warning(
+                    "valet_checkout_free_failed reason=%s checkout_id=%s amount_cents=%s booking_ref=%s",
+                    type(exc).__name__,
+                    checkout_id,
+                    amount_cents,
+                    booking_ref,
+                )
                 return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
             except IntegrityError:
                 drop_checkout(prepared["checkout_id"])
+                logger.warning(
+                    "valet_checkout_free_failed reason=IntegrityError checkout_id=%s amount_cents=%s booking_ref=%s",
+                    checkout_id,
+                    amount_cents,
+                    booking_ref,
+                )
                 return Response({"error": "This booking is already being processed."}, status=status.HTTP_409_CONFLICT)
+            logger.info(
+                "valet_checkout_free checkout_id=%s amount_cents=%s booking_ref=%s",
+                checkout_id,
+                amount_cents,
+                booking_ref,
+            )
+            logger.info("valet_booking_created booking_ref=%s amount_cents=%s free=1", booking_ref, amount_cents)
             drop_checkout(prepared["checkout_id"])
             return Response(
                 {
@@ -146,6 +202,12 @@ class ValetPublicView(APIView):
 
         if not getattr(dj_settings, "STRIPE_SECRET_KEY", None):
             drop_checkout(prepared["checkout_id"])
+            logger.error(
+                "valet_checkout_stripe_failed reason=StripeNotConfigured checkout_id=%s amount_cents=%s booking_ref=%s",
+                checkout_id,
+                amount_cents,
+                booking_ref,
+            )
             return Response({"error": "Stripe is not configured."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         stripe.api_key = dj_settings.STRIPE_SECRET_KEY
         try:
@@ -162,7 +224,21 @@ class ValetPublicView(APIView):
             )
         except stripe.error.StripeError as exc:
             drop_checkout(prepared["checkout_id"])
+            logger.warning(
+                "valet_checkout_stripe_failed reason=%s checkout_id=%s amount_cents=%s booking_ref=%s",
+                type(exc).__name__,
+                checkout_id,
+                amount_cents,
+                booking_ref,
+            )
             return Response({"error": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        logger.info(
+            "valet_payment_intent_created checkout_id=%s amount_cents=%s booking_ref=%s payment_intent_id=%s",
+            checkout_id,
+            amount_cents,
+            booking_ref,
+            payment_intent.id,
+        )
         return Response(
             {
                 "data": {

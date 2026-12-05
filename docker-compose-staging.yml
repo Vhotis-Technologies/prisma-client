@@ -7,6 +7,12 @@
 
 name: prisma_client_staging
 
+x-json-logging: &json-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   client_postgres:
     image: postgres:16-alpine
@@ -19,13 +25,13 @@ services:
     networks:
       - prisma_shared_net
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 10
-      
+    logging: *json-logging
 
   client_staging_server:
     container_name: client_staging_server
@@ -42,14 +48,21 @@ services:
     environment:
       - DJANGO_SETTINGS_MODULE=prisma.settings
       - PRISMA_ENV=staging
-    command: python manage.py runserver 0.0.0.0:8000
+      - REDIS_HOST=client_staging_redis
     depends_on:
       client_postgres:
         condition: service_healthy
     networks:
       - prisma_shared_net
+    logging: *json-logging
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)",
+        ]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -68,9 +81,7 @@ services:
     environment:
       - DJANGO_SETTINGS_MODULE=prisma.settings
       - PRISMA_ENV=staging
-      - CELERY_BROKER_URL=redis://client_staging_redis:6379/0
       - REDIS_HOST=client_staging_redis
-      - CELERY_RESULT_BACKEND=redis://client_staging_redis:6379/1
       - CELERY_WORKER_CONCURRENCY=3
     depends_on:
       client_staging_server:
@@ -79,6 +90,31 @@ services:
         condition: service_healthy
     networks:
       - prisma_shared_net
+    logging: *json-logging
+
+  client_staging_celery_beat:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: client_staging_celery_beat
+    command: celery -A prisma.celery beat --loglevel=info
+    restart: unless-stopped
+    volumes:
+      - ./server/prisma:/app
+    env_file:
+      - .env.staging
+    environment:
+      - DJANGO_SETTINGS_MODULE=prisma.settings
+      - PRISMA_ENV=staging
+      - REDIS_HOST=client_staging_redis
+    depends_on:
+      client_staging_server:
+        condition: service_started
+      client_postgres:
+        condition: service_healthy
+    networks:
+      - prisma_shared_net
+    logging: *json-logging
 
   # client_staging_nginx:
   #   image: nginx:alpine
@@ -106,13 +142,14 @@ services:
       args:
         VITE_API_URL: https://staging.client.prismavalet.com
         VITE_BASE: /
-        VITE_STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-pk_test_51S0pDCFVJJgf9kPbBk7noZevUQSzkRN7CyYGi7QeKzKGToFekvr6jPVQQS1lsQoZyvd1J3EiQTfZJJHMxwIpX4mL005xBo7ME9}
+        VITE_STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
     container_name: client_staging_web
     ports:
       - "8182:80"
     networks:
       - prisma_shared_net
     restart: unless-stopped
+    logging: *json-logging
 
   client_staging_job_subscriber:
     build:
@@ -134,6 +171,7 @@ services:
     restart: unless-stopped
     networks:
       - prisma_shared_net
+    logging: *json-logging
 
 volumes:
   client_staging_pgdata:

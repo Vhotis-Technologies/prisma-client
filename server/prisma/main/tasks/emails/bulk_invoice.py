@@ -1,5 +1,6 @@
 """Celery tasks for bulk-order Stripe invoice reminders (webhook-driven)."""
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from django.template.loader import render_to_string
 from django.utils import timezone
 
@@ -7,17 +8,15 @@ from main.models.vehicle import BulkOrder
 from main.utils.graph_mail import send_mail as graph_send_mail
 
 
-@shared_task
-def send_bulk_invoice_payment_reminder_email(
-    bulk_order_id,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_bulk_invoice_payment_reminder_email(self, bulk_order_id,
     user_email,
     booking_reference,
     hosted_invoice_url,
     amount_due_display,
     currency,
     due_date_display,
-    reminder_kind,
-):
+    reminder_kind,):
     """
     Send app-owned reminder for a fleet/partner bulk Stripe invoice with hosted payment link.
 
@@ -74,4 +73,8 @@ def send_bulk_invoice_payment_reminder_email(
     except BulkOrder.DoesNotExist:
         return "bulk order not found"
     except Exception as e:
-        return f"Failed to send bulk invoice reminder: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_bulk_invoice_payment_reminder_email",
+        )

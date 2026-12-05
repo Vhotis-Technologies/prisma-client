@@ -1,3 +1,9 @@
+x-json-logging: &json-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   client_server:
     build:
@@ -11,12 +17,20 @@ services:
       - .env
     environment:
       - DJANGO_SETTINGS_MODULE=prisma.settings
-      - DJANGO_ALLOWED_HOSTS=*
       - PRISMA_ENV=production
+      - REDIS_HOST=prisma_redis
     networks:
       - prisma_shared_net
+    restart: unless-stopped
+    logging: *json-logging
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)",
+        ]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -28,13 +42,14 @@ services:
       args:
         VITE_API_URL: https://client.prismavalet.com
         VITE_BASE: /
-        VITE_STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-k_live_51S0pCyFO4bA8gRHVDViJfhXL0rlnqrHEkzsyWUHUDFJ0HRH1u88ckGVpZY03SWhPYusaXoMw39qABEpSrOA7slLN00k4dJ6ujS}
+        VITE_STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
     container_name: client_web
     ports:
       - "8100:80"
     networks:
       - prisma_shared_net
     restart: unless-stopped
+    logging: *json-logging
 
   client_celery_worker:
     build:
@@ -48,20 +63,36 @@ services:
     environment:
       - DJANGO_SETTINGS_MODULE=prisma.settings
       - PRISMA_ENV=production
-      - CELERY_BROKER_URL=redis://prisma_redis:6379/0
       - REDIS_HOST=prisma_redis
-      - CELERY_RESULT_BACKEND=redis://prisma_redis:6379/1
       - CELERY_WORKER_CONCURRENCY=3
     depends_on:
       client_server:
         condition: service_started
     networks:
       - prisma_shared_net
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+    restart: unless-stopped
+    logging: *json-logging
+
+  client_celery_beat:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    command: celery -A prisma.celery beat --loglevel=info
+    volumes:
+      - ./server/prisma:/app
+    env_file:
+      - .env
+    environment:
+      - DJANGO_SETTINGS_MODULE=prisma.settings
+      - PRISMA_ENV=production
+      - REDIS_HOST=prisma_redis
+    depends_on:
+      client_server:
+        condition: service_started
+    networks:
+      - prisma_shared_net
+    restart: unless-stopped
+    logging: *json-logging
 
   job_acceptance_subscriber:
     build:
@@ -81,6 +112,7 @@ services:
     restart: always
     networks:
       - prisma_shared_net
+    logging: *json-logging
 
 networks:
   prisma_shared_net:

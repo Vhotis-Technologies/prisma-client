@@ -4,22 +4,21 @@ Celery tasks: fleet subscription lifecycle emails (trial, renewal, payment, canc
 All messages are sent via Microsoft Graph from HTML templates.
 """
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from datetime import timedelta
 from django.template.loader import render_to_string
 from django.utils.dateparse import parse_datetime
 from main.utils.graph_mail import send_mail as graph_send_mail
 
 
-@shared_task
-def send_subscription_renewal_reminder_email(
-    user_email,
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_subscription_renewal_reminder_email(self, user_email,
     fleet_name,
     plan_name,
     renewal_date_iso,
     amount_due,
     currency,
-    hosted_invoice_url=None,
-):
+    hosted_invoice_url=None,):
     """
     Fleet ``invoice.upcoming`` reminder when Stripe customer emails may be disabled.
 
@@ -54,11 +53,15 @@ def send_subscription_renewal_reminder_email(
         graph_send_mail(subject, html_message, user_email)
         return f"Subscription renewal reminder sent to {user_email}"
     except Exception as e:
-        return f"Failed to send subscription renewal reminder: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_subscription_renewal_reminder_email",
+        )
 
 
-@shared_task
-def send_trial_ending_soon_email(user_email, fleet_name, trial_end_date, plan_name, billing_amount):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_trial_ending_soon_email(self, user_email, fleet_name, trial_end_date, plan_name, billing_amount):
     """
     Email fleet owner 7 days before trial ends.
 
@@ -88,11 +91,15 @@ def send_trial_ending_soon_email(user_email, fleet_name, trial_end_date, plan_na
         graph_send_mail(subject, html_message, user_email)
         return f"Trial ending soon email sent successfully to {user_email}"
     except Exception as e:
-        return f"Failed to send trial ending soon email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_trial_ending_soon_email",
+        )
 
 
-@shared_task
-def send_trial_ended_email(user_email, fleet_name, plan_name, billing_amount, next_billing_date):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_trial_ended_email(self, user_email, fleet_name, plan_name, billing_amount, next_billing_date):
     """
     Email fleet owner when trial ends and paid billing begins.
 
@@ -116,11 +123,15 @@ def send_trial_ended_email(user_email, fleet_name, plan_name, billing_amount, ne
         graph_send_mail(subject, html_message, user_email)
         return f"Trial ended email sent successfully to {user_email}"
     except Exception as e:
-        return f"Failed to send trial ended email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_trial_ended_email",
+        )
 
 
-@shared_task
-def send_subscription_cancelled_email(user_email, fleet_name, plan_name, cancellation_date, access_until_date):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_subscription_cancelled_email(self, user_email, fleet_name, plan_name, cancellation_date, access_until_date):
     """
     Email fleet owner when subscription is cancelled.
 
@@ -149,11 +160,15 @@ def send_subscription_cancelled_email(user_email, fleet_name, plan_name, cancell
         graph_send_mail(subject, html_message, user_email)
         return f"Subscription cancelled email sent successfully to {user_email}"
     except Exception as e:
-        return f"Failed to send subscription cancelled email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_subscription_cancelled_email",
+        )
 
 
-@shared_task
-def send_payment_failed_email(user_email, fleet_name, plan_name, failed_amount, retry_date, update_payment_url, grace_period_until):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_payment_failed_email(self, user_email, fleet_name, plan_name, failed_amount, retry_date, update_payment_url, grace_period_until):
     """Send email notification when subscription payment fails."""
     try:
         if isinstance(retry_date, str):
@@ -179,11 +194,15 @@ def send_payment_failed_email(user_email, fleet_name, plan_name, failed_amount, 
         graph_send_mail(subject, html_message, user_email)
         return f"Payment failed email sent successfully to {user_email}"
     except Exception as e:
-        return f"Failed to send payment failed email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_payment_failed_email",
+        )
 
 
-@shared_task
-def send_payment_method_updated_email(user_email, fleet_name):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_payment_method_updated_email(self, user_email, fleet_name):
     """
     Confirm fleet payment method update.
 
@@ -199,11 +218,15 @@ def send_payment_method_updated_email(user_email, fleet_name):
         graph_send_mail(subject, html_message, user_email)
         return f"Payment method updated email sent successfully to {user_email}"
     except Exception as e:
-        return f"Failed to send payment method updated email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_payment_method_updated_email",
+        )
 
 
-@shared_task
-def send_trial_subscription_welcome_email(user_email, fleet_name, plan_name, trial_days, trial_end_date):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_trial_subscription_welcome_email(self, user_email, fleet_name, plan_name, trial_days, trial_end_date):
     """
     Welcome email when a fleet trial subscription is activated.
 
@@ -227,4 +250,8 @@ def send_trial_subscription_welcome_email(user_email, fleet_name, plan_name, tri
         graph_send_mail(subject, html_message, user_email)
         return f"Trial subscription welcome email sent successfully to {user_email}"
     except Exception as e:
-        return f"Failed to send trial subscription welcome email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_trial_subscription_welcome_email",
+        )

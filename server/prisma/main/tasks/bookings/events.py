@@ -8,12 +8,14 @@ import json
 from decimal import Decimal
 
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from main.utils.observability import log_timed, new_request_id
 import time
 from main.utils.redis_streams import stream_add, STREAM_JOB_EVENTS
 import logging
 
 _obs = logging.getLogger("main.observability")
+logger = logging.getLogger(__name__)
 
 
 def _stream_job_event(event, payload, request_id=None):
@@ -73,8 +75,8 @@ def _serialize_reschedule_fields(new_date, new_time, total_cost):
     return d, t, tot
 
 
-@shared_task
-def publish_booking_cancelled(booking_reference):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def publish_booking_cancelled(self, booking_reference):
     """
     Publish ``booking_cancelled`` to the detailer Redis job-events stream.
 
@@ -82,17 +84,22 @@ def publish_booking_cancelled(booking_reference):
         booking_reference: Client booking reference string.
 
     Returns:
-        str: Success message with stream message id, or error text.
+        str: Success message with stream message id.
     """
     try:
         msg_id = _stream_job_event("booking_cancelled", {"booking_reference": booking_reference})
         return f"Booking cancelled published to stream: {msg_id}"
-    except Exception as e:
-        return f"Failed to publish booking cancelled to redis: {str(e)}"
+    except Exception as exc:
+        fail_and_retry(
+            self,
+            exc,
+            task_name="publish_booking_cancelled",
+            booking_reference=booking_reference,
+        )
 
 
-@shared_task
-def publish_booking_rescheduled(booking_reference, new_date, new_time, total_cost):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def publish_booking_rescheduled(self, booking_reference, new_date, new_time, total_cost):
     """
     Publish ``booking_rescheduled`` with new date, time, and total to Redis.
 
@@ -103,7 +110,7 @@ def publish_booking_rescheduled(booking_reference, new_date, new_time, total_cos
         total_cost: Updated total amount.
 
     Returns:
-        str: Success message with stream message id, or error text.
+        str: Success message with stream message id.
     """
     try:
         d, t, tot = _serialize_reschedule_fields(new_date, new_time, total_cost)
@@ -117,12 +124,17 @@ def publish_booking_rescheduled(booking_reference, new_date, new_time, total_cos
             },
         )
         return f"Booking rescheduled published to stream: {msg_id}"
-    except Exception as e:
-        return f"Failed to publish booking rescheduled to redis: {str(e)}"
+    except Exception as exc:
+        fail_and_retry(
+            self,
+            exc,
+            task_name="publish_booking_rescheduled",
+            booking_reference=booking_reference,
+        )
 
 
-@shared_task
-def publish_booking_reassigned(booking_reference, assigned_detailers, is_bulk=False):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def publish_booking_reassigned(self, booking_reference, assigned_detailers, is_bulk=False):
     """
     Publish ``booking_reassigned`` so client subscribers and crew apps refresh detailers.
 
@@ -134,7 +146,7 @@ def publish_booking_reassigned(booking_reference, assigned_detailers, is_bulk=Fa
         is_bulk: True when reference is a bulk order parent ref.
 
     Returns:
-        str: Success message with stream message id, or error text.
+        str: Success message with stream message id.
     """
     try:
         msg_id = _stream_job_event(
@@ -146,8 +158,13 @@ def publish_booking_reassigned(booking_reference, assigned_detailers, is_bulk=Fa
             },
         )
         return f"Booking reassigned published to stream: {msg_id}"
-    except Exception as e:
-        return f"Failed to publish booking reassigned to redis: {str(e)}"
+    except Exception as exc:
+        fail_and_retry(
+            self,
+            exc,
+            task_name="publish_booking_reassigned",
+            booking_reference=booking_reference,
+        )
 
 
 def notify_client_booking_confirmed(booking):
@@ -343,6 +360,17 @@ def fulfill_paid_booking_on_detailer(self, pending_booking_id, payment_intent_id
             outcome = "assigned"
             return "assigned"
 
+        from main.views.payment import is_detailer_validation_failure
+
+        validation_failed = is_detailer_validation_failure(result)
+        if validation_failed:
+            refund_reason = "detailer_validation_failed"
+            logger.error(
+                "detailer.create_booking validation_failed ref=%s error=%s",
+                booking_reference,
+                result,
+            )
+
         if not try_refund_payment_intent(payment_intent_id, booking_reference, refund_reason):
             outcome = "refund_retry"
             raise self.retry()
@@ -358,8 +386,12 @@ def fulfill_paid_booking_on_detailer(self, pending_booking_id, payment_intent_id
             BookedAppointment.objects.filter(bulk_order=bulk_order).exclude(
                 status__in=["cancelled", "completed"]
             ).update(status="cancelled")
-        outcome = "refunded_slot_unavailable"
-        return "refunded_slot_unavailable"
+        outcome = (
+            "detailer_validation_failed"
+            if validation_failed
+            else "refunded_slot_unavailable"
+        )
+        return outcome
     finally:
         log_timed(
             "celery.fulfill_paid_booking",
@@ -370,8 +402,8 @@ def fulfill_paid_booking_on_detailer(self, pending_booking_id, payment_intent_id
         )
 
 
-@shared_task
-def publish_review_to_detailer(booking_reference, rating, comment=None):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def publish_review_to_detailer(self, booking_reference, rating, comment=None):
     """
     Publish ``review_received`` to the detailer Redis stream.
 
@@ -381,7 +413,7 @@ def publish_review_to_detailer(booking_reference, rating, comment=None):
         comment: Optional customer comment text.
 
     Returns:
-        str: Success message with stream message id, or error text.
+        str: Success message with stream message id.
     """
     try:
         body = {
@@ -392,12 +424,17 @@ def publish_review_to_detailer(booking_reference, rating, comment=None):
             body['comment'] = comment
         msg_id = _stream_job_event("review_received", body)
         return f"Review published to detailer: {msg_id}"
-    except Exception as e:
-        return f"Failed to publish review to detailer: {e}"
+    except Exception as exc:
+        fail_and_retry(
+            self,
+            exc,
+            task_name="publish_review_to_detailer",
+            booking_reference=booking_reference,
+        )
 
 
-@shared_task
-def publish_tip_to_detailer(booking_reference, amount, currency='eur'):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def publish_tip_to_detailer(self, booking_reference, amount, currency='eur'):
     """
     Publish ``tip_received`` to the detailer Redis stream after Stripe confirms the tip.
 
@@ -407,7 +444,7 @@ def publish_tip_to_detailer(booking_reference, amount, currency='eur'):
         currency: ISO currency code (eur/gbp).
 
     Returns:
-        str: Success message with stream message id, or error text.
+        str: Success message with stream message id.
     """
     try:
         body = {
@@ -417,5 +454,10 @@ def publish_tip_to_detailer(booking_reference, amount, currency='eur'):
         }
         msg_id = _stream_job_event("tip_received", body)
         return f"Tip published to detailer: {msg_id}"
-    except Exception as e:
-        return f"Failed to publish tip to detailer: {e}"
+    except Exception as exc:
+        fail_and_retry(
+            self,
+            exc,
+            task_name="publish_tip_to_detailer",
+            booking_reference=booking_reference,
+        )

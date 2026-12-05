@@ -45,11 +45,16 @@ env
 redis/data/dump.rdb
 
 # Backend test artifacts
+*.sqlite3
+*.sqlite
+data/database.sqlite
+server/prisma/db.sqlite3
 server/prisma/test_db.sqlite3
-server/prisma/**/__pycache__/
+*.log
+server/prisma/logs/
+data/logs/
 **/__pycache__/
-*.pyc
-server/prisma/logs/*.log
+*.py[cod]
 server/prisma/logs/.gitkeep
 
 prisma_client/node_modules

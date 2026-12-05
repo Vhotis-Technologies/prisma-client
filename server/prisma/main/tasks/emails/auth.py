@@ -1,12 +1,13 @@
 """Celery task: password reset email via Microsoft Graph."""
 from celery import shared_task
+from main.tasks.celery_helpers import fail_and_retry
 from django.template.loader import render_to_string
 from main.utils.graph_mail import send_mail as graph_send_mail
 from main.utils.legal_urls import email_legal_context, password_reset_url
 
 
-@shared_task
-def send_password_reset_email(user_email, user_name, reset_token):
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_password_reset_email(self, user_email, user_name, reset_token):
     """
     Send a password reset link email with a one-hour expiry notice.
 
@@ -34,4 +35,8 @@ def send_password_reset_email(user_email, user_name, reset_token):
         graph_send_mail(subject, html_message, user_email)
         return f"Password reset email sent successfully to {user_email}"
     except Exception as e:
-        return f"Failed to send password reset email: {str(e)}"
+        fail_and_retry(
+            self,
+            e,
+            task_name="send_password_reset_email",
+        )
