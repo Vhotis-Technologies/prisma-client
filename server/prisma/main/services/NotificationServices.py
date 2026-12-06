@@ -1,16 +1,16 @@
 """
 Notification service: send booking confirmation and other notifications via Expo push and/or email.
 
-NotificationService: send_booking_confirmation (push + optional email). Uses exponent_server_sdk and Django send_mail.
+NotificationService sends in-app rows and Expo push. Cancel and reschedule emails go out
+through Microsoft Graph (``main.utils.graph_mail``), with From noreply@prismavalet.com
+and Reply-To support@prismavalet.com.
 """
 from exponent_server_sdk import PushClient, PushMessage
-from django.core.mail import send_mail
-from django.conf import settings
+from django.template import TemplateDoesNotExist
 from django.template.loader import render_to_string
-from main.models import User, BookedAppointment
 import logging
-from django.utils import timezone
 from main.models import Notification
+from main.utils.graph_mail import send_mail as graph_send_mail
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,10 @@ class NotificationService:
 
     def send_booking_confirmation(self, user, booking):
         """
-        Send booking confirmation via in-app record, push, and email.
+        Record an in-app booking confirmation and send a push when enabled.
+
+        The confirmation email is sent by ``main.tasks.emails.booking``, which
+        renders ``booking_confirmation.html``. This helper does not send mail.
 
         Args:
             user: Recipient ``User``.
@@ -71,25 +74,8 @@ class NotificationService:
                 results['errors'].append(f"Push notification failed: {str(e)}")
                 logger.error(f"Push notification error for user {user.id}: {str(e)}")
         
-        # Send email notification if enabled
-        if user.allow_email_notifications:
-            try:
-                email_result = self._send_email_notification(
-                    user=user,
-                    subject="Booking Confirmation - Prisma Car Care",
-                    template="booking_confirmation.html",
-                    context={
-                        'user': user,
-                        'booking': booking,
-                        'booking_reference': booking.booking_reference
-                    }
-                )
-                results['email_notification'] = email_result
-                logger.info(f"Email notification sent to user {user.id} for booking {booking.id}")
-            except Exception as e:
-                results['errors'].append(f"Email notification failed: {str(e)}")
-                logger.error(f"Email notification error for user {user.id}: {str(e)}")
-        
+        # Booking confirmation HTML is sent by main.tasks.emails.booking
+        # (booking_confirmation.html). There is no emails/booking_confirmation.html.
         return results
     
     def send_service_reminder(self, user, booking):
@@ -131,7 +117,10 @@ class NotificationService:
     
     def send_service_completed(self, user, booking):
         """
-        Notify the customer that valet service has completed.
+        Notify the customer by push that valet service has completed.
+
+        There is no ``emails/service_completed.html`` template, so this helper
+        does not send mail.
 
         Args:
             user: Recipient ``User``.
@@ -163,23 +152,8 @@ class NotificationService:
             except Exception as e:
                 results['errors'].append(f"Push notification failed: {str(e)}")
         
-        # Send email notification if enabled
-        if user.allow_email_notifications:
-            try:
-                email_result = self._send_email_notification(
-                    user=user,
-                    subject="Service Completed - Prisma Car Care",
-                    template="service_completed.html",
-                    context={
-                        'user': user,
-                        'booking': booking,
-                        'booking_reference': booking.booking_reference
-                    }
-                )
-                results['email_notification'] = email_result
-            except Exception as e:
-                results['errors'].append(f"Email notification failed: {str(e)}")
-        
+        # emails/service_completed.html is not in the template tree. This helper is
+        # unused; skip the email so a call cannot raise TemplateDoesNotExist.
         return results
     
     def send_booking_cancelled(self, user, booking, message=None):
@@ -308,7 +282,10 @@ class NotificationService:
 
     def send_marketing_notification(self, users, subject, message, data=None):
         """
-        Broadcast marketing push/email to users who opted into marketing emails.
+        Broadcast a marketing push to users who opted into marketing emails.
+
+        Promotional HTML is sent by ``main.tasks.emails.promotional``. There is
+        no ``emails/marketing_email.html``, so this helper does not send mail.
 
         Args:
             users: Iterable of ``User`` instances.
@@ -346,25 +323,9 @@ class NotificationService:
                 except Exception as e:
                     results['errors'].append(f"Push notification failed for user {user.id}: {str(e)}")
             
-            # Send email notification if enabled
-            if user.allow_email_notifications:
-                try:
-                    email_result = self._send_email_notification(
-                        user=user,
-                        subject=subject,
-                        template="marketing_email.html",
-                        context={
-                            'user': user,
-                            'message': message,
-                            'subject': subject
-                        }
-                    )
-                    results['email_notifications'].append({
-                        'user_id': user.id,
-                        'result': email_result
-                    })
-                except Exception as e:
-                    results['errors'].append(f"Email notification failed for user {user.id}: {str(e)}")
+            # emails/marketing_email.html is not in the template tree. Promotional
+            # mail is sent by main.tasks.emails.promotional. Skip so this unused
+            # helper cannot raise TemplateDoesNotExist.
         
         return results
     
@@ -404,7 +365,9 @@ class NotificationService:
     
     def _send_email_notification(self, user, subject, template, context=None):
         """
-        Render an HTML email template and send via Django ``send_mail``.
+        Render an HTML email template and send via Microsoft Graph.
+
+        From and Reply-To come from ``graph_send_mail`` (noreply@ / support@).
 
         Args:
             user: Recipient ``User`` (must have email).
@@ -413,28 +376,27 @@ class NotificationService:
             context: Template context dict.
 
         Returns:
-            int: Django send_mail result (number of messages sent).
+            bool: True when Graph accepts the message. False when the template
+            file is missing (logged, not raised).
 
         Raises:
             ValueError: When user has no email address.
         """
         if not user.email:
             raise ValueError("No email address")
-        
-        # Render email template
-        html_message = render_to_string(f'emails/{template}', context or {})
-        
-        # Send email
-        result = send_mail(
-            subject=subject,
-            message='',  # Plain text version (optional)
-            html_message=html_message,
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[user.email],
-            fail_silently=False
-        )
-        
-        return result
+
+        template_name = template if template.startswith("emails/") else f"emails/{template}"
+        try:
+            html_message = render_to_string(template_name, context or {})
+        except TemplateDoesNotExist:
+            logger.warning(
+                "Skipping email to user %s; template %s is not available",
+                getattr(user, "id", None),
+                template_name,
+            )
+            return False
+
+        return graph_send_mail(subject, html_message, user.email)
 
     
     def _create_notification(
