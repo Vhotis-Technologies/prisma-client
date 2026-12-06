@@ -1,19 +1,46 @@
 """
-Microsoft Graph API client for sending email (e.g. support@prismavalet.com).
+Microsoft Graph API client for sending email.
 
 Uses MSAL client-credentials flow; ``get_access_token`` and ``send_mail`` call Graph.
+The app posts to ``/users/{GRAPH_USER}/sendMail``. ``GRAPH_USER`` is the real mailbox
+(``support@prismavalet.com``). ``noreply@prismavalet.com`` is an alias of that mailbox,
+and the tenant has send-from-alias enabled, so the message ``from`` address can be the
+alias while the mailbox path stays ``GRAPH_USER``.
+
 Requires ``GRAPH_CLIENT_ID``, ``GRAPH_CLIENT_SECRET``, ``GRAPH_TENANT_ID``, ``GRAPH_USER``.
+``GRAPH_FROM_EMAIL``, ``GRAPH_FROM_NAME``, and ``GRAPH_REPLY_TO`` are optional and fall
+back to noreply@ / Prisma Car Care / support@.
 """
 import base64
 import os
 import requests
 import msal
 
-GRAPH_API_ENDPOINT = os.getenv("GRAPH_API_ENDPOINT", "https://graph.microsoft.com/v1.0")
-CLIENT_ID = os.getenv("GRAPH_CLIENT_ID")
-CLIENT_SECRET = os.getenv("GRAPH_CLIENT_SECRET")
-TENANT_ID = os.getenv("GRAPH_TENANT_ID")
-USER = os.getenv("GRAPH_USER")  # support@prismavalet.com
+_DEFAULT_ENDPOINT = "https://graph.microsoft.com/v1.0"
+_DEFAULT_FROM_EMAIL = "noreply@prismavalet.com"
+_DEFAULT_FROM_NAME = "Prisma Car Care"
+_DEFAULT_REPLY_TO = "support@prismavalet.com"
+
+
+def _configured(name, default=None):
+    """
+    Read a mail setting from Django settings, then the environment, then ``default``.
+
+    Blank strings are treated as unset so an empty env var does not hide the default.
+    """
+    try:
+        from django.conf import settings
+
+        if settings.configured:
+            value = getattr(settings, name, None)
+            if value not in (None, ""):
+                return value
+    except Exception:
+        pass
+    env_value = os.getenv(name)
+    if env_value not in (None, ""):
+        return env_value
+    return default
 
 
 def get_access_token():
@@ -26,9 +53,12 @@ def get_access_token():
     Raises:
         Exception: When token acquisition fails (includes MSAL error description).
     """
-    authority = f"https://login.microsoftonline.com/{TENANT_ID}"
+    tenant_id = _configured("GRAPH_TENANT_ID")
+    client_id = _configured("GRAPH_CLIENT_ID")
+    client_secret = _configured("GRAPH_CLIENT_SECRET")
+    authority = f"https://login.microsoftonline.com/{tenant_id}"
     app = msal.ConfidentialClientApplication(
-        CLIENT_ID, authority=authority, client_credential=CLIENT_SECRET
+        client_id, authority=authority, client_credential=client_secret
     )
 
     # Prefer cached token from a prior acquisition in-process.
@@ -52,6 +82,10 @@ def get_access_token():
 def send_mail(subject, body_html, recipient):
     """
     Send an HTML email as the configured Graph mailbox user.
+
+    The visible From address is ``GRAPH_FROM_EMAIL`` (default noreply@prismavalet.com)
+    with display name ``GRAPH_FROM_NAME``. Reply-To is ``GRAPH_REPLY_TO``
+    (default support@prismavalet.com). The Graph mailbox path stays ``GRAPH_USER``.
 
     Args:
         subject: Email subject line.
@@ -86,10 +120,22 @@ def send_mail_with_attachments(subject, body_html, recipient, attachments=None):
     """
     access_token = get_access_token()
     headers = {"Authorization": f"Bearer {access_token}"}
+    from_email = _configured("GRAPH_FROM_EMAIL", _DEFAULT_FROM_EMAIL)
+    from_name = _configured("GRAPH_FROM_NAME", _DEFAULT_FROM_NAME)
+    reply_to = _configured("GRAPH_REPLY_TO", _DEFAULT_REPLY_TO)
+    mailbox = _configured("GRAPH_USER")
+    endpoint = _configured("GRAPH_API_ENDPOINT", _DEFAULT_ENDPOINT)
     message = {
         "subject": subject,
         "body": {"contentType": "HTML", "content": body_html},
         "toRecipients": [{"emailAddress": {"address": recipient}}],
+        "from": {
+            "emailAddress": {
+                "address": from_email,
+                "name": from_name,
+            }
+        },
+        "replyTo": [{"emailAddress": {"address": reply_to}}],
     }
     if attachments:
         message["attachments"] = [
@@ -104,7 +150,7 @@ def send_mail_with_attachments(subject, body_html, recipient, attachments=None):
     email_msg = {"message": message}
 
     response = requests.post(
-        f"{GRAPH_API_ENDPOINT}/users/{USER}/sendMail",
+        f"{endpoint}/users/{mailbox}/sendMail",
         headers=headers,
         json=email_msg,
     )
