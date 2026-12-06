@@ -612,8 +612,22 @@ WHITENOISE_USE_FINDERS = DEBUG
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# Email Configuration (for production)
-EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
+# Microsoft Graph transactional mail.
+# GRAPH_USER is the real mailbox the app sends through (support@prismavalet.com).
+# noreply@ is an alias of that mailbox; the tenant has send-from-alias enabled.
+GRAPH_TENANT_ID = os.getenv('GRAPH_TENANT_ID')
+GRAPH_CLIENT_ID = os.getenv('GRAPH_CLIENT_ID')
+GRAPH_CLIENT_SECRET = os.getenv('GRAPH_CLIENT_SECRET')
+GRAPH_USER = os.getenv('GRAPH_USER')
+GRAPH_API_ENDPOINT = os.getenv('GRAPH_API_ENDPOINT', 'https://graph.microsoft.com/v1.0')
+GRAPH_FROM_EMAIL = os.getenv('GRAPH_FROM_EMAIL', 'noreply@prismavalet.com')
+GRAPH_FROM_NAME = os.getenv('GRAPH_FROM_NAME', 'Prisma Car Care')
+GRAPH_REPLY_TO = os.getenv('GRAPH_REPLY_TO', 'support@prismavalet.com')
+
+# Legacy SMTP. Transactional mail is sent through Graph (main.utils.graph_mail).
+# Tests set locmem above; do not overwrite that backend here.
+if not _IS_TESTING:
+    EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 EMAIL_HOST = os.getenv('EMAIL_HOST')
 EMAIL_PORT = 587
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER')
